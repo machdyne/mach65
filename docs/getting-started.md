@@ -21,7 +21,10 @@ to look, and an issue with the game's name and what it did helps most.
 
 ## Bitstreams
 
-Build them ([boards.md](boards.md) has the tools):
+Take them from a release on GitHub (**Releases**): every bitstream
+below, with `mach65-card.zip`, the card's files to unzip onto the card
+([releases.md](releases.md)). Or build them ([boards.md](boards.md) has
+the tools):
 
 ```
 make firmware

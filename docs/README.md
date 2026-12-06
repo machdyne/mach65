@@ -29,3 +29,4 @@
 | [cleanroom.md](cleanroom.md) | Which sources may be used, which may not; the list of sources |
 | [reuse.md](reuse.md) | What is copied from Zeitlos, Kakao, Mach86 and machboot |
 | [third-party.md](third-party.md) | What is not ours, and its terms |
+| [releases.md](releases.md) | Making a release: on GitHub by pushing a tag, or on your own computer |

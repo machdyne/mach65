@@ -62,7 +62,9 @@ a tour of how an NES game is made
 loading, the card's layout, the menu, the controls, saves, and what to
 do when something goes wrong.
 
-In short:
+In short, with a release from GitHub (**Releases**, on the right; no
+tools needed): load a bitstream, unzip `mach65-card.zip` onto the card,
+and add your images. Or build it yourself:
 
 ```
 make firmware
@@ -89,6 +91,9 @@ make vectors        # fetch the single-step tests (2.2 GB) and pack them
 make testroms       # fetch other people's NES test programs (33 MB)
 make check          # every test that needs no board: about an hour and a half
 ```
+
+Making a release (by pushing a tag, or on your own computer):
+[docs/releases.md](docs/releases.md).
 
 ## Documentation
 
