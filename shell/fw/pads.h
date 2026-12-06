@@ -13,4 +13,11 @@ int pads_pad(int n, uint16_t *vid, uint16_t *pid, padmap_t *map, int *kept, cons
 int pads_inputs(int n, uint32_t *in);
 /* choose every pad's mapping again (after the settings changed) */
 void pads_remap(void);
+/* the keyboards' keys for moving through a long list, held now (the
+   menu's only: the machine does not see them) */
+#define NAV_PGUP 1
+#define NAV_PGDN 2
+#define NAV_HOME 4
+#define NAV_END  8
+uint32_t pads_nav(void);
 #endif

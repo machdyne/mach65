@@ -97,6 +97,43 @@ What the screen can map is what the pad's report descriptor describes
 axes. A button the descriptor does not describe, or describes wrongly,
 cannot be mapped: please report the pad.
 
+### Why a pad is not there
+
+Below the pads and the controls, the Controllers screen lists what is
+on the USB ports, a row each: the port (`USB 1`, `USB 2`; `USB 1.3` is
+behind a hub on port 1, at its port 3), the device's vendor and
+product numbers, its speed, and what became of it:
+
+| | |
+|---|---|
+| `pad`, `keyboard`, `hub`, `flash drive` | in use |
+| `starting` | being set up |
+| `not HID (n)` | no HID interface with an interrupt endpoint in its configuration (`n`: the configuration's length): not a pad mach65 can read |
+| `no controls (n)` | a HID device whose report descriptor (`n` bytes) shows no directions and no buttons |
+| `failed: s/t` | it stopped answering while being set up: `s` the step (8: its first description, 9: being given its address, 11: its first answer at that address), `t` the controller's status (3: no answer, 4: a damaged answer). It is tried again from the start every five seconds while it stays plugged in. Please report it |
+| `no room for it` | a third pad, a third hub |
+
+A pad that is `failed` or `no controls`, with its numbers, is worth a
+report.
+
+A transaction that gets no answer, or a damaged one, is tried again,
+three times in all before the transfer counts as failed, as a PC's
+host controller does; a device that fails three times over is set up
+again from the start every five seconds. Both are mach65's additions
+to machboot's stack. One cheap low-speed pad (081f:e401) on Lakritz worked plugged straight
+into the board while the board was powered from a PC, but not while it
+was powered from a phone charger: it answers at address 0, takes its
+address, and then never answers at it (`failed: 11/3`). Longer waits
+and slower edges on the board's USB pins did not help. **Through a
+hub (even an unpowered one) it works**: the hub, not the FPGA, then
+does the low-speed signalling to the pad. If a pad fails the same way,
+try it behind a hub.
+
+The common cheap pads (SNES and NES shapes; vendor and product numbers
+such as 0079:0011 or 081f:e401) describe five bytes as X, X, X, X, Y,
+of which only the fourth and fifth move: the last X described is the
+one taken.
+
 Not handled: a pad whose report is longer than one packet of its
 endpoint (none of the plain ones); pads that are not HID at all (the
 Xbox 360's own protocol); a pad that hides its buttons behind a

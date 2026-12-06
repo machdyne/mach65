@@ -19,6 +19,7 @@ help:
 	@echo "make check-settings  the pads' settings: set up on the screen, kept on the card, read back, undone"
 	@echo "make check-a2600  the Atari 2600: model against the fact sheets, gateware against model, from the card"
 	@echo "make check-fatw   the firmware's FAT write code against card images, power cuts included"
+	@echo "make check-catalog the menu's list of images against card images with long folders"
 	@echo "make check-save   saves on the whole system: written, read back at the next power-on, written during play"
 	@echo "make check-gate-iop   ... on the synthesised netlist (a quarter of an hour; not part of check)"
 	@echo "make firmware     the I/O processor's firmware (clang, lld)"
@@ -32,7 +33,7 @@ help:
 	@echo "make roms         our test cartridges and Maus Run (needs cc65)"
 	@echo "make -C boards nes-test BOARD=lakritz|mozart_ml2    bitstreams"
 
-check: check-docs check-model check-m65 check-testroms check-nes check-maps check-mausrun check-sys check-pad check-mem check-fatw check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
+check: check-docs check-model check-m65 check-testroms check-nes check-maps check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
 	@echo "all passed"
 
 check-docs:
@@ -282,7 +283,7 @@ FW_LD ?= ld.lld
 FW_OBJCOPY ?= llvm-objcopy
 FW_FLAGS := -march=rv32imc -mabi=ilp32 -Os -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -ffunction-sections -fdata-sections
 FW_SRC := shell/fw/start.S shell/fw/main.c shell/fw/sd.c shell/fw/fat.c shell/fw/fatw.c shell/fw/lib.c \
-          shell/fw/usb.c shell/fw/hidpad.c shell/fw/pads.c shell/fw/settings.c
+          shell/fw/usb.c shell/fw/hidpad.c shell/fw/pads.c shell/fw/settings.c shell/fw/catalog.c
 firmware: build/fw/iop.hex build/fw/iop-ddr3.hex build/fw/iop-a2600.hex build/fw/iop-a2600-ddr3.hex build/font8x8.hex
 # one firmware a kind of main memory: iop.hex (SDRAM), iop-ddr3.hex
 FW_DEPS := $(FW_SRC) $(wildcard shell/fw/*.h) shell/fw/link.ld tools/bin2hex32.py
@@ -347,6 +348,14 @@ check-gate-iop: build/gate_iop/obj/iop_gate
 	./build/gate_iop/obj/iop_gate build/card1.img build/roms/mach65-test.nes -f 6 -u
 
 # the firmware's FAT write code on this computer: saves made, written over, with the power cut at every write, the volume filled
+build/catalog_host: sim/catalog_host.c shell/fw/catalog.c shell/fw/fat.c shell/fw/lib.c $(wildcard shell/fw/*.h)
+	@mkdir -p build
+	$(CC) -O1 -g -fsanitize=address -DMB_HOST -Wall -Wextra -Ishell/fw -o $@ sim/catalog_host.c shell/fw/catalog.c shell/fw/fat.c shell/fw/lib.c
+build/catalog_host_small: sim/catalog_host.c shell/fw/catalog.c shell/fw/fat.c shell/fw/lib.c $(wildcard shell/fw/*.h)
+	@mkdir -p build
+	$(CC) -O1 -g -fsanitize=address -DMB_HOST -DCAT_MAX=300 -Wall -Wextra -Ishell/fw -o $@ sim/catalog_host.c shell/fw/catalog.c shell/fw/fat.c shell/fw/lib.c
+check-catalog: build/catalog_host build/catalog_host_small
+	python3 tools/catalogtest.py build/catalog_host build/catalog_host_small
 build/fatw_host: sim/fatw_host.c shell/fw/fatw.c shell/fw/fat.c shell/fw/lib.c $(wildcard shell/fw/*.h)
 	@mkdir -p build
 	$(CC) -O1 -DMB_HOST -Wall -Wextra -Ishell/fw -o $@ sim/fatw_host.c shell/fw/fatw.c shell/fw/fat.c shell/fw/lib.c
@@ -455,4 +464,4 @@ check-pad:
 	@mkdir -p build
 	iverilog -g2012 -o build/pad_tb sim/pad_tb.v shell/rtl/sh_pad.v && vvp -n build/pad_tb
 
-.PHONY: check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean
+.PHONY: check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean

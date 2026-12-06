@@ -16,6 +16,7 @@ clang and ld.lld are needed, llvm-objcopy is optional
 | `usb.c`, `usb.h` | machboot's (`fw/`, commit `56f7ae6`): the USB stack on Zeitlos's host controller. Changed: game pads added, marked "mach65" (docs/usb.md) |
 | `hidpad.c`, `hidpad.h`, `pads.c`, `pads.h` | ours: a pad's report descriptor read; keyboards and pads to the machine's controllers |
 | `settings.c`, `settings.h` | ours: the Controllers screen's settings, kept in `\SYS\MACH65\PADS.CFG` (docs/usb.md) |
+| `catalog.c`, `catalog.h` | ours: the menu's list of images, sorted, kept as short keys with names read from the card when shown (docs/getting-started.md) |
 | `fatw.c`, `fatw.h` | ours, written here: the little writing to FAT16 and FAT32 that saves need (docs/shell.md) |
 | `sd.c`, `sd.h`, `fat.c`, `fat.h`, `lib.c`, `lib.h` | machboot's (`fw/`, commit `56f7ae6`), ours too. Changed: `DIV_INIT` and `DIV_FAST` in `sd.c`, for a 25.2 MHz clock; `fat.c` and `fat.h` also give an entry's long name (`fat_lfn`), marked there as mach65's addition |
 | `console.h` | a stand-in for machboot's console: what its files would print goes nowhere |

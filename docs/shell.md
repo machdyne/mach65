@@ -66,7 +66,7 @@ and never stands in the machine's timing. It runs on the pixel clock.
   long names read for showing; files are still found by their short
   names).
 - **The menu**: the `.NES` files of `\SYS\MACH65\NES` (the 2600's
-  `.A26` and `.BIN` of `\SYS\MACH65\A2600`), sorted, up to 200, on the
+  `.A26` and `.BIN` of `\SYS\MACH65\A2600`), sorted (up to 1,280, `shell/fw/catalog.c`), on the
   text overlay; the controllers move through it. Its last row is the
   Controllers screen ([usb.md](usb.md)).
 - **Loading**: reads the image's header, refuses what the machine has

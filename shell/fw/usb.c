@@ -58,6 +58,11 @@
  * layout leaves free. A report longer than one packet of its endpoint
  * is not put together (no simple pad has one).
  *
+ * Also mach65's: a transaction with no answer, or a damaged one, is
+ * tried again (three times in all, as a PC's host controller does),
+ * and a device that failed is set up again every five seconds while it
+ * stays plugged in, instead of being left until it is unplugged.
+ *
  * The register accessors are mach65's (hw.h: the controller is at
  * 7000_0000h behind a clock crossing); the messages go nowhere
  * (console.h).
@@ -113,6 +118,8 @@
 #define ST_OK		0
 #define ST_NAK		1
 #define ST_STALL	2
+#define ST_TIMEOUT	3		/* mach65: no answer */
+#define ST_CRCERR	4		/* mach65: an answer damaged on the way */
 #define ST_SHORT	6
 
 #define MODE_BOOT_KBD	3
@@ -121,6 +128,7 @@
 #define NAK_BUDGET	3		/* hardware retries per transaction */
 #define SOFT_NAKS	500		/* software retries of a NAKed packet */
 #define CFG_MAX		255
+#define FAILED_AGAIN_MS	5000		/* mach65 */
 #define POLL_SLOTS	4
 #define HUBS_MAX	2
 #define HUB_PORTS	7
@@ -248,6 +256,10 @@ static uint16_t cfg_len;
 /* the control transfer in progress (one at a time: the engine's owner) */
 static int c_tgt;			/* to this device */
 static int c_state, c_pend, c_tgl, c_dir_in, c_naks;
+/* mach65: transactions that got no answer, or a damaged one, tried again:
+   as a PC's host controller does, three times before the transfer fails */
+#define XACT_TRIES 3
+static int c_errs;
 static uint16_t c_len, c_done;
 static uint32_t c_wait;
 
@@ -257,6 +269,16 @@ static int drive_mounted, drive_changed;
 static uint32_t drive_sectors, drive_tag;
 
 static uint32_t now(void) { return ms_now(); }
+
+/* mach65: 1 if a transaction that failed so is to be tried again (in a millisecond) */
+static int retry_err(int st)
+{
+	if ((st == ST_TIMEOUT || st == ST_CRCERR) && ++c_errs < XACT_TRIES) {
+		c_wait = now() + 1;
+		return 1;
+	}
+	return 0;
+}
 
 static void xact(dev_t *d, int endp, int pid, int toggle, uint16_t off, uint16_t len, uint8_t mps, int cont)
 {
@@ -295,6 +317,7 @@ static void ctrl_begin(int tgt, uint8_t bm, uint8_t req, uint16_t val, uint16_t 
 	c_done = 0;
 	c_dir_in = (bm & DIR_IN) != 0;
 	c_naks = 0;
+	c_errs = 0;
 	c_wait = now();
 }
 
@@ -327,6 +350,7 @@ static int ctrl_step(void)
 
 	case C_DATA:
 		if (c_pend == -1) {
+			if (st != ST_OK && retry_err(st)) { c_state = C_SETUP; break; }	/* the SETUP again */
 			if (st != ST_OK) { c_state = C_ERROR; break; }
 			c_pend = 0;
 		} else if (c_pend == 1) {
@@ -336,6 +360,8 @@ static int ctrl_step(void)
 				c_wait = now() + 1;
 				break;		/* re-issued, unchanged, next time */
 			}
+			if (st != ST_OK && st != ST_SHORT && retry_err(st))
+				break;		/* re-issued, unchanged, next time (as after a NAK) */
 			if (st != ST_OK && st != ST_SHORT) { c_state = C_ERROR; break; }
 			uint16_t got = (uint16_t)XS_LEN(s);
 			c_done += got;
@@ -359,6 +385,10 @@ static int ctrl_step(void)
 
 	case C_STATUS:
 		/* no data stage: the SETUP's result, then the status IN */
+		if (c_pend == -1 && st != ST_OK && retry_err(st)) {
+			c_state = C_SETUP;	/* the SETUP again; it comes back here */
+			break;
+		}
 		if (c_pend == -1 && st != ST_OK) { c_state = C_ERROR; break; }
 		xact(d, 0, PID_IN, 1, SCR + 8, 0, d->mps0, 0);
 		c_pend = 1;
@@ -376,6 +406,8 @@ static int ctrl_step(void)
 			c_wait = now() + 1;
 			break;
 		}
+		if (st != ST_OK && st != ST_SHORT && retry_err(st))
+			break;		/* the status stage again, next time */
 		c_state = (st == ST_OK || st == ST_SHORT) ? C_DONE : C_ERROR;
 		break;
 	}
@@ -436,9 +468,12 @@ static int find_keyboard(dev_t *d)
  * length of its report descriptor (from the HID descriptor: 6.2.1). */
 static int find_pad(dev_t *d)
 {
-	int i = 0, in_hid = 0;
+	int i = 0, in_hid = 0, have_ep = 0;
 	d->iface = -1;
 	d->rdesc_len = 0;
+	/* (the interface's HID descriptor, with the report descriptor's
+	   length, may come before its endpoints or after them; without it,
+	   the report descriptor is asked for at the most it can be) */
 	while (i + 1 < cfg_len) {
 		int len = cfg[i], type = cfg[i + 1];
 		if (len < 2)
@@ -452,16 +487,18 @@ static int find_pad(dev_t *d)
 		}
 		if (type == 0x21 && in_hid && i + 8 < cfg_len && cfg[i + 6] == 0x22)
 			d->rdesc_len = (uint16_t)(cfg[i + 7] | (cfg[i + 8] << 8));
-		if (type == DESC_EP && in_hid && i + 6 < cfg_len &&
+		if (type == DESC_EP && in_hid && !have_ep && i + 6 < cfg_len &&
 		    (cfg[i + 2] & 0x80) && (cfg[i + 3] & 3) == 3) {
 			d->ep = cfg[i + 2] & 0x0f;
 			d->ep_mps = cfg[i + 4] > 64 ? 64 : cfg[i + 4];
 			d->interval = cfg[i + 6] ? cfg[i + 6] : 10;
-			return d->rdesc_len != 0;
+			have_ep = 1;
 		}
 		i += len;
 	}
-	return 0;
+	if (have_ep && !d->rdesc_len)
+		d->rdesc_len = CFG_MAX;
+	return have_ep;
 }
 
 /* mass storage, SCSI, bulk-only: its two bulk endpoints */
@@ -588,6 +625,7 @@ static void fail(int i)
 	}
 	d->state = E_FAILED;
 	d->kind = USB_FAILED;
+	d->deadline = now() + FAILED_AGAIN_MS;	/* mach65: tried again, not left until unplugged */
 	con_printf("usb %s: the device did not answer (step %d, status %d)\n",
 	           loc(d), d->fail_state, d->fail_status);
 	/* behind a hub, a device that never left address 0 must be silenced */
@@ -649,6 +687,8 @@ static void bind_pad(int i, int rlen)
 	if (!hidpad_parse(cfg, rlen, &lay)) {
 		d->kind = USB_OTHER;
 		d->state = E_IGNORED;
+		d->fail_state = USB_WHY_NO_CONTROLS;
+		d->fail_status = rlen;
 		return;
 	}
 	if (n < 0 || s < 0) {
@@ -819,7 +859,13 @@ static void dev_step(int i, uint32_t ps)
 		if (r != C_DONE) break;
 		d->addr = (uint8_t)(i + 1);	/* one address per device slot, kept across retries */
 		d->on_addr0 = 0;
-		d->deadline = now() + 3;
+		/* USB gives a device 2 ms to take its new address. mach65: longer on
+		   each retry (10, 30, 60, 100 ms), for a device that is slower to
+		   (seen on a weak supply: no answer on the new address at 3 ms) */
+		{
+			static const uint8_t settle[4] = { 10, 30, 60, 100 };
+			d->deadline = now() + settle[d->retries & 3];
+		}
 		d->state = E_SETTLE;
 		break;
 
@@ -878,6 +924,8 @@ static void dev_step(int i, uint32_t ps)
 		} else {
 			d->kind = USB_OTHER;
 			d->state = E_IGNORED;
+			d->fail_state = USB_WHY_NO_HID;	/* mach65: why, for the Controllers screen */
+			d->fail_status = cfg_len;
 			release(i);
 			con_printf("usb %s: %04x:%04x is not a keyboard, hub or flash drive\n",
 			           loc(d), d->vid, d->pid);
@@ -975,6 +1023,17 @@ static void dev_step(int i, uint32_t ps)
 		d->state = E_RUN;
 		release(i);
 		con_printf("usb %s: hub %04x:%04x, %d ports\n", loc(d), d->vid, d->pid, h->nports);
+		break;
+
+	/* mach65: a device that failed is set up again from the start every
+	   few seconds (on a root port), as long as it stays plugged in: one
+	   that failed while its power was settling comes back by itself */
+	case E_FAILED:
+		if (d->parent < 0 && (int32_t)(now() - d->deadline) >= 0) {
+			d->retries = 0;
+			d->kind = USB_BUSY;
+			d->state = E_RETRY;
+		}
 		break;
 
 	default:

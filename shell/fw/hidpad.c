@@ -6,7 +6,9 @@
  * has buttons: the X and Y axes, a hat switch, a direction pad given
  * as four buttons of its own, and buttons 1 to 16. What a descriptor
  * says of a mouse or a keyboard (a collection of that use) is left
- * alone.
+ * alone. Where it gives X (or Y) to more than one field, the last is
+ * taken: the common cheap pads describe five bytes as X, X, X, X, Y,
+ * the first three of which do not move, and the fourth is the stick.
  *
  * Which button is which is nobody's standard. The rule here is the
  * one the small HID host this replaces had built in, for the common
@@ -123,8 +125,8 @@ int hidpad_parse(const uint8_t *d, int len, hidpad_t *p)
 							p->button[u - 1] = off;
 							if (u > p->nbuttons) p->nbuttons = (uint8_t)u;
 							p->id = id; found = 1;
-						} else if (page == 1 && u == 0x30 && !p->x.size) { p->x = f; p->id = id; found = 1; }
-						else if (page == 1 && u == 0x31 && !p->y.size) { p->y = f; p->id = id; found = 1; }
+						} else if (page == 1 && u == 0x30) { p->x = f; p->id = id; found = 1; }	/* the last X: below */
+						else if (page == 1 && u == 0x31) { p->y = f; p->id = id; found = 1; }
 						else if (page == 1 && u == 0x39 && !p->hat.size) { p->hat = f; p->id = id; found = 1; }
 						else if (page == 1 && u >= 0x90 && u <= 0x93 && size == 1) { p->dpad[u - 0x90] = f; p->id = id; found = 1; }
 					}

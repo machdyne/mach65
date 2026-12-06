@@ -176,6 +176,8 @@ void fat_dir_open(fat_vol_t *v, uint32_t cluster, fat_dir_t *d)
 	d->v = v;
 	d->cluster = (cluster == 0 && v->type == 32) ? v->root_cluster : cluster;
 	d->index = 0;
+	d->at_c = 0;
+	d->at_n = 0;
 }
 
 /* the sector holding entry d->index, or 0 past the end */
@@ -189,12 +191,18 @@ static uint32_t dir_sector(fat_dir_t *d)
 		return v->root_lba + s;
 	}
 	uint32_t c = d->cluster;
-	uint32_t hops = s / v->spc;
-	for (uint32_t i = 0; i < hops; i++) {
+	uint32_t hops = s / v->spc, i = 0;
+	if (d->at_c && d->at_n <= hops) {	/* mach65: from where the handle was last */
+		c = d->at_c;
+		i = d->at_n;
+	}
+	for (; i < hops; i++) {
 		c = fat_next(v, c);
 		if (!cluster_ok(v, c))
 			return 0;
 	}
+	d->at_c = c;
+	d->at_n = hops;
 	return cluster_lba(v, c) + s % v->spc;
 }
 
@@ -205,6 +213,14 @@ char fat_lfn[FAT_LFN_MAX + 1];
 static char lfn_buf[FAT_LFN_MAX + 1];
 static int lfn_next;		/* the piece expected next; 0: none begun */
 static uint8_t lfn_sum;
+uint32_t fat_entry_first;
+static uint32_t lfn_first;	/* the entry its first piece was in */
+
+void fat_dir_seek(fat_dir_t *d, uint32_t index)
+{
+	d->index = index;
+	lfn_next = 0;
+}
 
 static void lfn_piece(const uint8_t *p)
 {
@@ -258,6 +274,8 @@ int fat_dir_next(fat_dir_t *d, fat_entry_t *e)
 		if (p[0] == 0x00)
 			return 0;
 		if (p[0] != 0xE5 && (p[11] & 0x0F) == 0x0F) {
+			if (p[0] & 0x40)
+				lfn_first = d->index - 1;
 			lfn_piece(p);
 			continue;
 		}
@@ -265,6 +283,7 @@ int fat_dir_next(fat_dir_t *d, fat_entry_t *e)
 			lfn_next = 0;
 			continue;
 		}
+		fat_entry_first = lfn_next == -1 ? lfn_first : d->index - 1;
 		lfn_take(p);
 		int n = 0;
 		for (int i = 0; i < 8 && p[i] != ' '; i++)

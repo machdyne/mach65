@@ -68,8 +68,12 @@ Or from the card through machboot, like any other system (with the
 | `\SYS\MACH65\SAVES\NES\` | made by mach65: battery saves |
 | `\SYS\MACH65\PADS.CFG` | made by mach65: your pads' settings and the 2600's switches |
 
-Images are listed by their long names, in alphabetical order, up to
-200, 28 characters of each name shown.
+Images are listed by their long names, in alphabetical order (upper
+and lower case alike), 28 characters of each name shown. Up to 1,280
+images a folder are listed; if there are more, the counter at the
+bottom says how many are on the card, and the ones past 1,280 in the
+folder's own order are left out. Reading a long folder takes a few
+seconds, more if many names begin the same way.
 
 **mach65 writes to the card** (saves and pad settings). The writing is
 built to survive a power cut at any moment, and has been tested hard in
@@ -87,7 +91,13 @@ to write to a card with `dd`.
    `DDR3 tune ... L0:C L1:C`.
 2. "Reading the card...", then the list.
 3. Up and Down choose; Left and Right go a page; A or Start runs the
-   game; Select reads the card again (after changing it).
+   game; Select reads the card again (after changing it). To move
+   faster:
+   - **hold** a direction: it repeats, after 1.5 s five rows a step,
+     after 3 s a page a step (Left and Right then five pages);
+   - **B with Up or Down** (on a keyboard, Z): to the previous or next
+     first letter;
+   - on a keyboard, **Page Up, Page Down, Home, End**.
 4. "Loading: n of m KB", about a second for 256 KB, then the game. If
    an image cannot be run, a message says why (for example the number
    of a mapper that is not supported).
@@ -154,6 +164,7 @@ about 90 KB on Lakritz, about 160 KB on Mozart ML2. Saves are not kept.
 | Black screen, LED blinking twice a second | The firmware runs, the monitor does not take the picture: try `b` |
 | Black screen, LED dark | The I/O processor is not running: try the test bitstreams below |
 | Menu, but the keys do nothing | The keyboard is not recognised: try another, or a pad; the test bitstreams show every button |
+| A pad does nothing, or the Controllers screen says "Pad 1 none" | Look at the USB rows at the bottom of the Controllers screen ([usb.md](usb.md)): they say what the board made of each device |
 | "No card. Put one in." with a card in | The card does not answer (it is tried again every second): try another card |
 | "No FAT volume on the card.", "No \SYS\MACH65\NES on the card." | The card's format or folders |
 | A game's picture is garbage, or it never starts and the LED blinks fast | The machine's processor stopped: an unsupported mapper detail, or main memory. Try the memory test cartridge below |

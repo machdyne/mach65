@@ -24,9 +24,10 @@
 #include "lib.h"
 #include "mem.h"
 #include "pads.h"
+#include "usb.h"
+#include "catalog.h"
 #include "settings.h"
 
-#define MAX_FILES 200
 #define LIST_ROWS 22
 #define LIST_TOP  4
 #define CHR_BASE  0x80000u
@@ -45,13 +46,10 @@
 #define M_NOFILE "No .NES files in \\SYS\\MACH65\\NES."
 #define M_NODIR  "No \\SYS\\MACH65\\NES on the card."
 #endif
-static fat_entry_t files[MAX_FILES];
-static char names[MAX_FILES][NAME_MAX + 1];	/* as shown: the long name if there is one */
 #ifdef MACHINE_A2600
 #include "../../model/a26_board.h"
-static signed char tagged[MAX_FILES];	/* a board its whole name gives ("[E0]"): board | Superchip << 4, or -1 */
 #endif
-static int nfiles;
+static int nfiles, nfound;	/* images listed, and found (more if they did not all fit) */
 static fat_vol_t *vol;
 static uint8_t buf[512];
 
@@ -120,22 +118,15 @@ static int has_ext_nes(const char *n)
 	return (l > 4 && !strcmp_ci(n + l - 4, ".NES")) ? 4 : 0;
 #endif
 }
-static int up(char c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
-static int name_lt(const char *a, const char *b)
-{
-	for (; *a && up(*a) == up(*b); a++, b++)
-		;
-	return up(*a) < up(*b);
-}
-
+static void shown_forget(void);
 /* 0: files found */
 static int scan(void)
 {
-	fat_entry_t dir, e;
-	fat_dir_t d;
+	fat_entry_t dir;
 	int n;
-	nfiles = 0;
+	nfiles = nfound = 0;
 	vol = 0;
+	shown_forget();
 	if (sd_init())
 		return 1;
 	n = fat_mount(FAT_SD);
@@ -148,40 +139,33 @@ static int scan(void)
 		return 3;
 	settings_load(vol);		/* the pads' mappings kept on this card (none if it has none) */
 	pads_remap();
-	fat_dir_open(vol, dir.cluster, &d);
-	while (nfiles < MAX_FILES && fat_dir_next(&d, &e)) {
-		int j;
-		char shown[NAME_MAX + 1];
-		const char *from = fat_lfn[0] ? fat_lfn : e.name;
-		size_t l;
-		if ((e.attr & FAT_ATTR_DIR) || !has_ext_nes(e.name))
-			continue;
-		/* the name without its extension, as much of it as fits */
-		l = strlen(from);
-		if (has_ext_nes(from))
-			l -= 4;
-		if (l > NAME_MAX)
-			l = NAME_MAX;
-		memcpy(shown, from, l);
-		shown[l] = 0;
-#ifdef MACHINE_A2600
-		int tsc, tb = a26_board_tag(from, &tsc);	/* (from the whole name: the shown one may be cut short) */
-#endif
-		for (j = nfiles; j > 0 && name_lt(shown, names[j - 1]); j--) {
-#ifdef MACHINE_A2600
-			tagged[j] = tagged[j - 1];
-#endif
-			files[j] = files[j - 1];
-			memcpy(names[j], names[j - 1], sizeof names[j]);
-		}
-		files[j] = e;
-#ifdef MACHINE_A2600
-		tagged[j] = (signed char)(tb < 0 ? -1 : tb | tsc << 4);
-#endif
-		memcpy(names[j], shown, sizeof shown);
-		nfiles++;
-	}
+	nfiles = cat_scan(vol, dir.cluster, has_ext_nes, pads_step);
+	nfound = cat_found();
 	return nfiles ? 0 : 4;
+}
+
+/* the names of the rows on the screen, kept so that a step of the
+   cursor reads one name from the card, not a screenful */
+#define SHOWN_SLOTS 32		/* more than the rows: a screenful never collides */
+static struct { int i; uint32_t size; char name[NAME_MAX + 1]; } shown[SHOWN_SLOTS];
+static void shown_forget(void)
+{
+	for (int s = 0; s < SHOWN_SLOTS; s++)
+		shown[s].i = -1;
+}
+static int shown_get(int i)
+{
+	int s = i % SHOWN_SLOTS;
+	if (shown[s].i != i) {
+		fat_entry_t e;
+		if (!cat_name(i, &e, shown[s].name, sizeof shown[s].name)) {
+			memcpy(shown[s].name, "(the card did not answer)", 26);
+			e.size = 0;
+		}
+		shown[s].size = e.size;
+		shown[s].i = i;
+	}
+	return s;
 }
 
 static const char *const scan_msg[] = {
@@ -201,15 +185,18 @@ static void draw(int top, int cur)
 		}
 		if (i > nfiles)
 			continue;
-		mb_snprintf(line, sizeof line, " %-28s %4uK ", names[i], (unsigned)((files[i].size + 1023) >> 10));
+		int sl = shown_get(i);
+		mb_snprintf(line, sizeof line, " %-28s %4uK ", shown[sl].name, (unsigned)((shown[sl].size + 1023) >> 10));
 		put(LIST_TOP + r, 2, line, i == cur);
 	}
-	if (cur < nfiles)
+	if (cur < nfiles && nfound > nfiles)
+		mb_snprintf(line, sizeof line, "%d of %d (of %d on the card)", cur + 1, nfiles, nfound);
+	else if (cur < nfiles)
 		mb_snprintf(line, sizeof line, "%d of %d", cur + 1, nfiles);
 	else
 		line[0] = 0;
 	clear_row(LIST_TOP + LIST_ROWS);
-	put(LIST_TOP + LIST_ROWS, 30, line, 0);
+	put(LIST_TOP + LIST_ROWS, TEXT_COLS - 2 - (int)strlen(line), line, 0);
 }
 
 /*
@@ -563,6 +550,52 @@ static void show_switches(int sel)
 #define NSW 0
 #endif
 
+/* What is on the USB ports and what became of it: for telling why a
+   pad is not there. One row each, from USB_TOP. */
+#define USB_TOP 23
+#define USB_ROWS 4
+static void show_usb(void)
+{
+	char line[TEXT_COLS + 1], what[24];
+	usb_dev_info_t di;
+	int n = 0;
+	for (; n < USB_ROWS && usb_dev_info(n, &di); n++) {
+		switch (di.kind) {
+		case USB_PAD:      mb_snprintf(what, sizeof what, "pad"); break;
+		case USB_KEYBOARD: mb_snprintf(what, sizeof what, "keyboard"); break;
+		case USB_HUB:      mb_snprintf(what, sizeof what, "hub"); break;
+		case USB_DRIVE:    mb_snprintf(what, sizeof what, "flash drive"); break;
+		case USB_BUSY:     mb_snprintf(what, sizeof what, "starting"); break;
+		case USB_NOROOM:   mb_snprintf(what, sizeof what, "no room for it"); break;
+		case USB_FAILED:   mb_snprintf(what, sizeof what, "failed: %d/%d", di.fail_state, di.fail_status); break;
+		case USB_OTHER:
+			if (di.fail_state == USB_WHY_NO_HID)
+				mb_snprintf(what, sizeof what, "not HID (%d)", di.fail_status);
+			else if (di.fail_state == USB_WHY_NO_CONTROLS)
+				mb_snprintf(what, sizeof what, "no controls (%d)", di.fail_status);
+			else
+				mb_snprintf(what, sizeof what, "ignored");
+			break;
+		default:           mb_snprintf(what, sizeof what, "?"); break;
+		}
+		if (di.depth)
+			mb_snprintf(line, sizeof line, "USB %d.%d %04x:%04x %s %s", di.root + 1, di.hub_port, di.vid, di.pid,
+			            di.lowspeed ? "low " : "full", what);
+		else
+			mb_snprintf(line, sizeof line, "USB %d %04x:%04x %s %s", di.root + 1, di.vid, di.pid,
+			            di.lowspeed ? "low " : "full", what);
+		clear_row(USB_TOP + n);
+		put(USB_TOP + n, 1, line, 0);
+	}
+	if (n == 0) {
+		clear_row(USB_TOP);
+		put(USB_TOP, 2, "USB: nothing plugged in", 0);
+		n = 1;
+	}
+	for (; n < USB_ROWS; n++)
+		clear_row(USB_TOP + n);
+}
+
 static void controllers(void)
 {
 	int sel = 0;
@@ -635,6 +668,7 @@ static void controllers(void)
 #ifdef MACHINE_A2600
 			show_switches(sel);
 #endif
+			show_usb();
 		}
 	}
 	while (pads())
@@ -642,6 +676,17 @@ static void controllers(void)
 	key();
 }
 
+/* the keyboards' list keys newly down, or held long enough to repeat */
+static uint32_t held_dirs, held_from;
+static uint32_t nav_key(void)
+{
+	static uint32_t last, since, next;
+	uint32_t p = pads_nav(), now = ms_now(), hit = p & ~last;
+	if (p != last) { since = now; next = 400; }
+	else if (p && now - since > next) { hit = p & (NAV_PGUP | NAV_PGDN); next += 80; }
+	last = p;
+	return hit;
+}
 int main(void)
 {
 	int cur = 0, top = 0, r, first = 1, was_counting = 0;
@@ -694,10 +739,34 @@ int main(void)
 				status("Up, Down: choose   A or Start: run");
 			}
 			was_counting = countdown >= 0;
-			if (k & PAD_UP) cur--;
-			if (k & PAD_DOWN) cur++;
-			if (k & PAD_LEFT) cur -= LIST_ROWS;
-			if (k & PAD_RIGHT) cur += LIST_ROWS;
+			/* Moving: Up and Down a row, Left and Right a page; held, they
+			   go on by themselves, and faster the longer they are held
+			   (after 1.5 s five rows a step, after 3 s a page). B with Up
+			   or Down: to the previous or next first letter. Keyboards:
+			   Page Up, Page Down, Home, End. */
+			{
+				uint32_t held = pads() & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT);
+				uint32_t nv = nav_key();
+				if (nv)
+					countdown = -1;
+				int step = 1;
+				if (held != held_dirs) { held_dirs = held; held_from = now; }
+				if (held && now - held_from > 3000) step = LIST_ROWS;
+				else if (held && now - held_from > 1500) step = 5;
+				if ((k & (PAD_UP | PAD_DOWN)) && (pads() & PAD_B) && cur < nfiles) {
+					cur = cat_letter(cur, (k & PAD_DOWN) ? 1 : -1);
+				} else {
+					if (k & PAD_UP) cur -= step;
+					if (k & PAD_DOWN) cur += step;
+					if (k & PAD_LEFT) cur -= step == LIST_ROWS ? 5 * LIST_ROWS : LIST_ROWS;
+					if (k & PAD_RIGHT) cur += step == LIST_ROWS ? 5 * LIST_ROWS : LIST_ROWS;
+				}
+				if (nv & NAV_PGUP) cur -= LIST_ROWS;
+				if (nv & NAV_PGDN) cur += LIST_ROWS;
+				if (nv & NAV_HOME) cur = 0;
+				if (nv & NAV_END) cur = nfiles ? nfiles - 1 : 0;
+				k &= ~(uint32_t)PAD_B;	/* (B is only ever part of a jump here) */
+			}
 			if (cur < 0) cur = 0;
 			if (cur > nfiles) cur = nfiles;	/* (nfiles: the Controllers row) */
 			if (cur < top) top = cur;
@@ -711,11 +780,17 @@ int main(void)
 				break;		/* the list again, from the card */
 			}
 			if (k & (PAD_A | PAD_START)) {
+				fat_entry_t e;
+				char name[FAT_LFN_MAX + 1];
+				const char *err = "The card did not answer.";
+				if (cat_name(cur, &e, name, sizeof name)) {
 #ifdef MACHINE_A2600
-				const char *err = load(&files[cur], tagged[cur]);
+					int tsc, tb = a26_board_tag(fat_lfn[0] ? fat_lfn : e.name, &tsc);	/* a board its whole name gives ("[E0]") */
+					err = load(&e, tb < 0 ? -1 : tb | tsc << 4);
 #else
-				const char *err = load(&files[cur], -1);
+					err = load(&e, -1);
 #endif
+				}
 				if (err) {
 					status(err);
 					continue;

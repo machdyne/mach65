@@ -38,6 +38,7 @@ typedef struct {
 	fat_vol_t *v;
 	uint32_t cluster;	/* 0: a FAT12/16 root directory */
 	uint32_t index;		/* entry number within the directory */
+	uint32_t at_c, at_n;	/* mach65: a cluster of the chain and its number in it (at_c 0: none yet) */
 } fat_dir_t;
 
 typedef struct {
@@ -61,6 +62,14 @@ int fat_dir_next(fat_dir_t *d, fat_entry_t *e);		/* 1: an entry; 0: the end */
    short form only. */
 #define FAT_LFN_MAX 63
 extern char fat_lfn[FAT_LFN_MAX + 1];
+/* mach65's addition: the number of the first directory entry that
+   belongs to the entry fat_dir_next() gave last (its first long-name
+   piece, or the short entry itself). fat_dir_seek() to it and
+   fat_dir_next() gives the same entry, long name and all. A directory
+   handle remembers where in the cluster chain it is, so reading on, or
+   seeking forward, does not walk the chain from its start again. */
+extern uint32_t fat_entry_first;
+void fat_dir_seek(fat_dir_t *d, uint32_t index);
 int fat_find(fat_vol_t *v, const char *path, fat_entry_t *e);	/* "\\SYS\\GATEWARE"; 1: found */
 void fat_open(fat_vol_t *v, const fat_entry_t *e, fat_file_t *f);
 int fat_read(fat_file_t *f, uint8_t *buf, uint32_t n);	/* bytes read, -1 on error */

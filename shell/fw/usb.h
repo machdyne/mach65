@@ -34,8 +34,8 @@ typedef struct {
 	int root;		/* root port 0 or 1 */
 	int depth;		/* 0: on the root port; 1: behind a hub ... */
 	int hub_port;		/* behind a hub: its port, from 1 */
-	int fail_state;		/* where it failed, for F1 details */
-	int fail_status;
+	int fail_state;		/* where it failed, for F1 details; mach65: for USB_OTHER, a USB_WHY_ */
+	int fail_status;	/* (USB_WHY_: the length of the descriptor it was read from) */
 	uint32_t sectors;	/* USB_DRIVE */
 } usb_dev_info_t;
 
@@ -49,6 +49,8 @@ int usb_keyboard_block(int blk);	/* blk (0 or 1) if a keyboard reports into it, 
    its inputs (hidpad.h's HIDIN_ bits), and its maker's and product's
    numbers and its report's layout; 0 if there is no such pad */
 #define USB_PADS 2
+#define USB_WHY_NO_HID		100	/* USB_OTHER: no HID interface with an interrupt IN endpoint and a report descriptor */
+#define USB_WHY_NO_CONTROLS	101	/* USB_OTHER: its report descriptor shows no directions or buttons */
 #include "hidpad.h"
 int usb_pad_inputs(int n, uint32_t *in);
 int usb_pad_info(int n, uint16_t *vid, uint16_t *pid, const hidpad_t **lay);

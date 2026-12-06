@@ -81,9 +81,12 @@ int pads_inputs(int n, uint32_t *in)
 	return usb_pad_inputs(n, in);
 }
 
+static uint32_t nav;		/* the keyboards' Page Up, Page Down, Home, End (pads.h) */
+uint32_t pads_nav(void) { return nav; }
+
 void pads_step(void)
 {
-	uint32_t out = 0;
+	uint32_t out = 0, nv = 0;
 	usb_step();
 	for (int blk = 0; blk < 2; blk++) {
 		uint32_t info, keys;
@@ -105,10 +108,15 @@ void pads_step(void)
 			case 0x4f: out |= PAD_RIGHT; break;
 			case 0x45: out |= PADS_RESET; break;	/* F12 */
 			case 0x29: out |= PADS_MENU; break;	/* Esc */
+			case 0x4b: nv |= NAV_PGUP; break;
+			case 0x4e: nv |= NAV_PGDN; break;
+			case 0x4a: nv |= NAV_HOME; break;
+			case 0x4d: nv |= NAV_END; break;
 			default: break;
 			}
 		}
 	}
+	nav = nv;
 	for (int n = 0; n < USB_PADS; n++) {
 		uint32_t in;
 		const padmap_t *m = map_of(n);

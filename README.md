@@ -55,6 +55,8 @@ a tour of how an NES game is made
 - On one board, the 2600's `c` bitstream fails to load games ("Main
   memory does not read back what was written"); `b` works.
 - The Mozart ML2 build needs a recent nextpnr (the OSS CAD Suite's).
+- Some cheap low-speed pads fail plugged straight into Lakritz on some
+  power supplies; they work through a USB hub ([docs/usb.md](docs/usb.md)).
 
 ## Getting started
 
