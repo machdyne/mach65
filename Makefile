@@ -29,11 +29,12 @@ help:
 	@echo "make testroms     fetch other people's NES test programs (33 MB)"
 	@echo "make vectors      fetch and pack the single-step tests (2.2 GB to fetch, 310 MB packed)"
 	@echo "make check-maps   every mapper: a program of random writes, gateware against model, 60 frames each"
+	@echo "make check-eeprom  Bandai's serial EEPROMs, model and gateware"
 	@echo "make check-mausrun  Maus Run, our game: played by script on the model, and on the gateware"
 	@echo "make roms         our test cartridges and Maus Run (needs cc65)"
 	@echo "make -C boards nes-test BOARD=lakritz|mozart_ml2    bitstreams"
 
-check: check-docs check-model check-m65 check-testroms check-nes check-maps check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
+check: check-docs check-model check-m65 check-testroms check-nes check-maps check-eeprom check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
 	@echo "all passed"
 
 check-docs:
@@ -95,7 +96,7 @@ build/roms/nes-test-prg.hex: build/roms/mach65-test.nes tools/nes2hex.py
 	python3 tools/nes2hex.py $< build/roms/nes-test-prg.hex build/roms/nes-test-chr.hex
 
 # ---- the NES ----
-NES_RTL := rtl/nes/nes.v rtl/nes/nes_cart.v rtl/nes/nes_ppu.v rtl/nes/nes_apu.v rtl/cpu/m65/m65.v
+NES_RTL := rtl/nes/nes.v rtl/nes/nes_cart.v rtl/nes/nes_mmc5.v rtl/nes/nes_eeprom.v rtl/nes/nes_ppu.v rtl/nes/nes_apu.v rtl/cpu/m65/m65.v
 NES_MODEL := model/nes.c model/nes_apu.c model/m65.c
 NES_MODEL_H := model/nes.h model/nes_apu.h model/nes_cart.h
 TESTROMS ?= build/testroms
@@ -105,9 +106,9 @@ build/nesrun: sim/nesrun.c $(NES_MODEL) $(NES_MODEL_H)
 build/nestest: sim/nestest.c $(NES_MODEL) $(NES_MODEL_H)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ sim/nestest.c $(NES_MODEL)
-# the gateware's bench, built with the patterns in ROM (0) and in RAM (1)
+# the gateware's bench, built with the patterns in ROM (0) and in RAM (1); with 16 KB of pattern RAM (mapper 13)
 build/vnes/nes_tb: $(NES_RTL) rtl/cpu/m65/m65_dec.vh sim/nes_tb.cpp $(NES_MODEL) $(NES_MODEL_H)
-	verilator --cc --exe --build $(VFLAGS) --top-module nes --Mdir build/vnes -o nes_tb $(NES_RTL) sim/nes_tb.cpp $(NES_MODEL) >build/vnes.log 2>&1 || { tail -20 build/vnes.log; exit 1; }
+	verilator --cc --exe --build $(VFLAGS) -GCHR16=1 --top-module nes --Mdir build/vnes -o nes_tb $(NES_RTL) sim/nes_tb.cpp $(NES_MODEL) >build/vnes.log 2>&1 || { tail -20 build/vnes.log; exit 1; }
 
 # ---- the Atari 2600 ----
 A26_MODEL := model/a2600.c model/m65.c
@@ -460,8 +461,14 @@ check-ddr3-sys: build/viopd/iop_tb roms firmware
 clean:
 	rm -rf build
 
+# Bandai's serial EEPROMs, on the model and on the gateware, as a game drives them
+check-eeprom:
+	@mkdir -p build
+	$(CC) -O1 -Imodel -o build/eeprom_host sim/eeprom_host.c model/nes_apu.c model/m65.c && ./build/eeprom_host
+	iverilog -g2012 -o build/eeprom_tb sim/eeprom_tb.v rtl/nes/nes_eeprom.v && { vvp -n build/eeprom_tb > build/eeprom_tb.out; s=$$?; grep -v finish build/eeprom_tb.out; exit $$s; }
+
 check-pad:
 	@mkdir -p build
 	iverilog -g2012 -o build/pad_tb sim/pad_tb.v shell/rtl/sh_pad.v && vvp -n build/pad_tb
 
-.PHONY: check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean
+.PHONY: check-eeprom check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean

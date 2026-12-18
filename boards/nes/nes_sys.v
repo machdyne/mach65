@@ -126,7 +126,8 @@ module nes_sys #(
     wire        prg_cs, chr_cs, jammed;
     wire [7:0]  prg_d, chr_d;
     wire [8:0]  m_dot, m_line;
-    nes #(.ODD_SKIP(ODD_SKIP)) machine (
+    // 16 KB of pattern RAM (mapper 13) where block RAM allows: the DDR3 boards'
+    nes #(.ODD_SKIP(ODD_SKIP), .CHR16(MEM_DDR3)) machine (
         .clk(pclk), .dot_ce(dot_ce), .rst(rst), .soft_rst(c_reset), .off(off), .running(running),
         .cfg_mapper(cart[31:24]), .cfg_sub({cart[15:14], cart[7:6]}), .cfg_mirror(cart[3]), .cfg_alt(cart[0]), .cfg_batt(cart[1]),
         .cfg_prg_mask(cart[13:8]), .cfg_chr_mask(cart[23:16]),

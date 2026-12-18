@@ -20,5 +20,7 @@ void mem_byte(uint8_t b);
 int mem_end(void);
 /* while a game runs: nonzero once if the memory did not keep its time */
 int mem_late(void);
+/* the board's machine has 16 KB of pattern RAM, for mapper 13 (boards/nes/nes_sys.v: the DDR3 boards) */
+extern const int mem_chr16;
 
 #endif

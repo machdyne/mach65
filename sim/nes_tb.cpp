@@ -34,6 +34,7 @@ static Vnes *top;
 static const uint8_t *prg, *chr;
 static uint32_t prg_mask, chr_mask;
 static uint32_t pa_r, ca_r;
+static uint32_t pre_l; static int pre_tog_l, pre_wait; static long dots, wr_dot = -100;  // the early pattern address, as the DDR3 boards take it; the dot of the last write that can move it
 static int ph3, cph;
 static long cyc;
 static size_t ti;
@@ -60,6 +61,23 @@ static int clock1(int fr)
             return -1;
         }
         cyc++;
+    }
+    // The DDR3 boards read a pattern's 16-byte block from the early
+    // address (sh_ddr3mem.v), taken a few clocks after `chr_pre_tog`
+    // turns: while the picture unit fetches, every pattern read from the
+    // ROM must be in the block of the last one.
+    // (Not within ten dots of a write to the cartridge or an access to
+    // the picture unit: a bank, mirroring or scroll changed between the
+    // name-table read and the pattern read -- a $2007 read moves the
+    // scroll too -- is a race the boards lose and the console doesn't.)
+    if (dot) dots++;
+    if (top->chr_pre_tog != pre_tog_l) { pre_tog_l = top->chr_pre_tog; pre_wait = 3; }
+    else if (pre_wait && !--pre_wait) pre_l = top->chr_pre_addr;
+    if (cpu && ((!top->dbg_rw && top->dbg_addr >= 0x4020) || (top->dbg_addr & 0xe000) == 0x2000)) wr_dot = dots;
+    if (dot && chr && top->chr_cs && top->chr_pre_fast && (l0 < 240 || l0 == 261) && d0 >= 1 && d0 <= 336 && !pre_wait && dots - wr_dot > 10 &&
+        (top->chr_addr >> 4) != (pre_l >> 4)) {
+        printf("cycle %ld (frame %d, line %d dot %d): a pattern read at %05x, the early address was %05x\n", cyc, fr, l0, d0, top->chr_addr, pre_l);
+        return -1;
     }
     pa_r = top->prg_addr; ca_r = top->chr_addr;
     top->clk = 1; top->eval(); top->clk = 0; top->eval();

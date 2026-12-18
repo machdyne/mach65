@@ -13,7 +13,8 @@ Built with cc65 (a build tool: [third-party.md](third-party.md));
 cartridge's addresses, the picture on and interrupts allowed, for the
 lockstep test only (`make check-maps`). `tools/nesmaps.py` copies it into
 every 8 KB bank of an image for each mapper, with different patterns in
-every 1 KB.
+every 1 KB. For MMC5 it also writes and reads its registers at 5100h-5207h
+and ExRAM, and answers the line interrupt (reading 5204h).
 
 ## Maus Run
 

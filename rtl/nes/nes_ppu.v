@@ -62,7 +62,10 @@ module nes_ppu #(
     // where it is
     output reg  [8:0]  dot,
     output reg  [8:0]  line,
-    output reg         odd
+    output reg         odd,
+    // for the cartridge (MMC5 watches them)
+    output wire        ren_o,       // the picture on
+    output wire        spr16_o      // sprites 8x16
 );
     // registers
     reg        nmi_en, spr16, bg_tab, spr_tab, inc32;
@@ -116,6 +119,8 @@ module nes_ppu #(
     assign nmi = vbl_nx & nmi_en_nx;
 
     wire ren = bg_en | spr_en;
+    assign ren_o = ren;
+    assign spr16_o = spr16;
     wire vis = (line < 9'd240);
     wire pre = (line == 9'd261);
     assign pre_fast = ren && (vis || pre || (line == 9'd260 && dot >= 9'd300));

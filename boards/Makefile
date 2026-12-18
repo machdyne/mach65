@@ -26,7 +26,7 @@ DEVICE := $(DEVICE_$(BOARD))
 DEFS   := $(DEFS_$(BOARD))
 
 SRC := boards/nes_test/top.v boards/nes_test/nes_test.v \
-       rtl/nes/nes.v rtl/nes/nes_cart.v rtl/nes/nes_ppu.v rtl/nes/nes_apu.v rtl/cpu/m65/m65.v \
+       rtl/nes/nes.v rtl/nes/nes_cart.v rtl/nes/nes_mmc5.v rtl/nes/nes_eeprom.v rtl/nes/nes_ppu.v rtl/nes/nes_apu.v rtl/cpu/m65/m65.v \
        shell/rtl/sh_dotclk.v shell/rtl/sh_video.v shell/rtl/sh_audio.v shell/rtl/sh_pll_ecp5.v shell/rtl/sh_pad.v shell/rtl/sh_sdram.v \
        shell/ext/mach86/m86_dvi.v shell/ext/usb_hid_host/usb_hid_host.v shell/ext/usb_hid_host/usb_hid_host_rom.v
 
@@ -62,7 +62,7 @@ $(ROOT)/$(B)/mach65-nes-test-%-$(BOARD).bit: $(addprefix $(ROOT)/,$(SRC)) $(ROOT
 # Main memory is the board's: SDRAM (Lakritz) or DDR3 (Mozart ML2).
 # V=c two PLLs for the picture, V=b one.
 NES_SRC := boards/nes/top.v boards/nes/nes_sys.v \
-       rtl/nes/nes.v rtl/nes/nes_cart.v rtl/nes/nes_ppu.v rtl/nes/nes_apu.v rtl/cpu/m65/m65.v \
+       rtl/nes/nes.v rtl/nes/nes_cart.v rtl/nes/nes_mmc5.v rtl/nes/nes_eeprom.v rtl/nes/nes_ppu.v rtl/nes/nes_apu.v rtl/cpu/m65/m65.v \
        shell/rtl/sh_dotclk.v shell/rtl/sh_video.v shell/rtl/sh_audio.v shell/rtl/sh_pll_ecp5.v \
        shell/rtl/sh_sdram.v shell/rtl/sh_iop.v shell/rtl/sh_text.v shell/rtl/sh_ddr3mem.v shell/rtl/sh_usb.v \
        $(addprefix shell/ext/zeitlos/usb/,usb_host.v usb_port.v usb_sie.v usb_xact.v usb_hid_compat.v) \

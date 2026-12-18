@@ -63,6 +63,15 @@ module nes_cart (
     input  wire [13:0] p_addr,
     input  wire [13:0] p_waddr,
     input  wire [13:0] p_pre,
+    input  wire        p_we,
+    input  wire [7:0]  p_wdata,
+    // where the picture unit is (MMC5 tells its fetches by it)
+    input  wire [8:0]  ppu_dot,
+    input  wire [8:0]  ppu_line,
+    input  wire        ppu_ren,
+    input  wire        ppu_spr16,
+    input  wire [7:0]  bus_r,           // the processor's data bus as it stands (open bus)
+    input  wire [7:0]  wram_q,          // the cartridge RAM's byte at `ee_a` (the EEPROM's)
     output wire [18:0] prg_addr,        // for 8000h-FFFFh, and 6000h-7FFFh where `prg6`
     output wire        prg6,            // program ROM at 6000h-7FFFh
     output wire [17:0] chr_addr,
@@ -71,8 +80,19 @@ module nes_cart (
     output wire        chr_off,         // the patterns read as FFh (mapper 185)
     output wire [3:0]  nt_page,         // the name table under each quarter of 2000h-2FFFh
     output wire        wram_off,        // nothing at 6000h
-    output wire        rd_hit,          // a read in 4020h-5FFFh the cartridge answers...
+    output wire        rd_hit,          // a read in 4020h-7FFFh the cartridge answers...
     output wire [7:0]  rd_q,            // ... with this
+    output wire        prg_ram,         // 8000h-DFFFh is the cartridge RAM here (MMC5)
+    output wire        wram_wp,         // the cartridge RAM takes no writes (MMC5's protection)
+    output wire        nt_ovr,          // the name table byte at p_addr is the cartridge's ...
+    output wire [7:0]  nt_q,            // ... this, a clock after the address (MMC5)
+    output wire        nt_wblock,       // a write to p_waddr does not go to the console's name tables
+    output wire        chr_ram_r,       // the pattern at p_addr is in the pattern RAM (TQROM) ...
+    output wire        chr_ram_w,       // ... and at p_waddr
+    output wire        ee_use,          // the cartridge RAM's address is the EEPROM's
+    output wire [7:0]  ee_a,
+    output wire        ee_we,
+    output wire [7:0]  ee_d,
     output wire        irq
 );
     wire [7:0] M = cfg_mapper;
@@ -101,7 +121,15 @@ module nes_cart (
     reg [2:0]  idly;
     reg [1:0]  reads2007;
 
-    wire is_m3  = M == 8'd4 || M == 8'd118;
+    wire is_m3  = M == 8'd4 || M == 8'd118 || M == 8'd119;
+    // MMC5's (nes_mmc5.v) and the EEPROM's (nes_eeprom.v), below
+    wire [6:0]  m5_pb;
+    wire        m5_ram, m5_ok, m5_ntovr, m5_ntwb, m5_hit, m5_irq;
+    wire [17:0] m5_chr_a, m5_chr_p;
+    wire [3:0]  m5_ntp;
+    wire [7:0]  m5_q;
+    wire        ee_on = M == 8'd159 || (M == 8'd16 && (cfg_sub == 4'd0 || cfg_sub == 4'd5));
+    wire        ee_line;
     wire is_vrc24 = M == 8'd21 || M == 8'd22 || M == 8'd23 || M == 8'd25;
     wire is_vrc6 = M == 8'd24 || M == 8'd26;
     wire is_rambo = M == 8'd64 || M == 8'd158;
@@ -156,7 +184,9 @@ module nes_cart (
         8'd0:   pb = {6'd0, s};
         8'd1:   pb = {2'd0, cfg_prg_mask[5] & m1_chr0[4], m1_b, s0};
         8'd2:   pb = {2'd0, s[1] ? 5'h1f : bank[4:0], s0};
-        8'd4, 8'd118: pb = m3_b;
+        8'd4, 8'd118, 8'd119: pb = m3_b;
+        8'd5:   pb = {1'b0, m5_pb};
+        8'd68:  pb = lo2 ? {3'd0, r[6][3:0], s0} : fx;
         8'd7:   pb = {3'd0, bank[2:0], s};
         8'd9:   pb = s == 2'd0 ? r[0] : fx;
         8'd10, 8'd71, 8'd67, 8'd73: pb = lo2 ? {r[0][6:0], s0} : fx;
@@ -188,7 +218,9 @@ module nes_cart (
     assign prg6 = M == 8'd69 && !r[8][6];
     wire [7:0] pbx = (b_addr[15]) ? pb : {2'd0, r[8][5:0]};
     assign prg_addr = {pbx[5:0], b_addr[12:0]} & {cfg_prg_mask, 13'h1fff};
-    assign wram_off = (M == 8'd1 && m1_prg[4]) || (M == 8'd69 && r[8][7:6] == 2'b01);
+    assign wram_off = (M == 8'd1 && m1_prg[4]) || (M == 8'd69 && r[8][7:6] == 2'b01) || (M == 8'd68 && !r[6][4]) || ee_on;
+    assign prg_ram = M == 8'd5 && m5_ram;
+    assign wram_wp = M == 8'd5 && !m5_ok;
 
     // ---- the pattern ROM: the 1 KB bank in each eighth ----
     function [8:0] cbank(input [2:0] t);
@@ -199,10 +231,12 @@ module nes_cart (
             case (M)
             8'd1: cbank = m1_ctrl[4] ? {2'd0, t[2] ? m1_chr1 : m1_chr0, t[1:0]} : {2'd0, m1_chr0[4:1], t};
             8'd3: cbank = {1'b0, bank[4:0], t};
-            8'd4, 8'd118: begin
+            8'd4, 8'd118, 8'd119: begin
                 u = t ^ {m3_sel[7], 2'b00};
                 cbank = {1'b0, u[2] ? m3_r[{1'b0, u[1:0]} + 3'd2] : {m3_r[{2'b00, u[1]}][7:1], u[0]}};
             end
+            8'd68: cbank = {r[{2'd0, t[2:1]}], t[0]};
+            8'd13: cbank = t[2] ? {5'd0, r[0][1:0], t[1:0]} : {6'd0, t};
             8'd9, 8'd10: begin
                 b = t[2] ? (latch1 ? r[4] : r[3]) : (latch0 ? r[2] : r[1]);
                 cbank = {b[6:0], t[1:0]};
@@ -257,6 +291,7 @@ module nes_cart (
         begin
             cbank_ram = {6'd0, t};
             if (M == 8'd1) cbank_ram = m1_ctrl[4] ? {2'd0, t[2] ? m1_chr1 : m1_chr0, t[1:0]} : {2'd0, m1_chr0[4:1], t};
+            else if (M == 8'd13) cbank_ram = t[2] ? {5'd0, r[0][1:0], t[1:0]} : {6'd0, t};
             else if (is_m3) begin
                 u = t ^ {m3_sel[7], 2'b00};
                 cbank_ram = {1'b0, u[2] ? m3_r[{1'b0, u[1:0]} + 3'd2] : {m3_r[{2'b00, u[1]}][7:1], u[0]}};
@@ -279,9 +314,14 @@ module nes_cart (
         end
     endfunction
     wire [8:0] cbw = cbank_ram(p_waddr[12:10]);
-    assign chr_addr  = chr_map(p_addr[12:0]);
-    assign chr_waddr = {cbw[7:0], p_waddr[9:0]} & {cfg_chr_mask, 10'h3ff};
-    assign chr_pre   = chr_map(p_pre[12:0]);
+    wire [8:0] cbr = cbank(p_addr[12:10]);
+    wire [17:0] cmask = {(M == 8'd13) ? 8'h0f : cfg_chr_mask, 10'h3ff};    // (CPROM: 16 KB of pattern RAM)
+    assign chr_addr  = M == 8'd5 ? (m5_chr_a & cmask) : M == 8'd13 ? ({cbr[7:0], p_addr[9:0]} & cmask) : chr_map(p_addr[12:0]);
+    assign chr_waddr = {cbw[7:0], p_waddr[9:0]} & cmask;
+    assign chr_pre   = M == 8'd5 ? (m5_chr_p & cmask) : chr_map(p_pre[12:0]);
+    // TQROM: a bank number with bit 6 set is in the pattern RAM (its low three bits the 1 KB there)
+    assign chr_ram_r = M == 8'd119 && cbr[6];
+    assign chr_ram_w = M == 8'd119 && cbw[6];
     assign chr_off = M == 8'd185 && (cfg_sub[3:2] == 2'b01 ? (r[0][1:0] != cfg_sub[1:0]) : reads2007 != 2'd2);
 
     // ---- the name tables ----
@@ -295,7 +335,7 @@ module nes_cart (
         endcase
     end
     wire [1:0] mm = (M == 8'd1) ? m1_mir : (M == 8'd7) ? {1'b1, bank[4]} :
-                    (M == 8'd4) ? {1'b0, m3_mirror} : (M == 8'd0 || M == 8'd2 || M == 8'd3) ? {1'b0, cfg_mirror} : mir;
+                    (M == 8'd4 || M == 8'd119) ? {1'b0, m3_mirror} : (M == 8'd0 || M == 8'd2 || M == 8'd3) ? {1'b0, cfg_mirror} : mir;
     function pg(input [1:0] q, input [7:0] cq);
         begin
             case (M)
@@ -308,7 +348,9 @@ module nes_cart (
         end
     endfunction
     wire [7:0] cl0 = cleft(2'd0), cl1 = cleft(2'd1), cl2 = cleft(2'd2), cl3 = cleft(2'd3);
-    assign nt_page = {pg(2'd3, cl3), pg(2'd2, cl2), pg(2'd1, cl1), pg(2'd0, cl0)};
+    assign nt_page = M == 8'd5 ? m5_ntp : {pg(2'd3, cl3), pg(2'd2, cl2), pg(2'd1, cl1), pg(2'd0, cl0)};
+    assign nt_ovr = M == 8'd5 && m5_ntovr;
+    assign nt_wblock = M == 8'd5 && m5_ntwb;
 
 
     // ---- MMC3: the line counter ----
@@ -419,11 +461,33 @@ module nes_cart (
     wire [15:0] bandai_ic = bandai_lz ? il : ic_t;
     wire bandai_ic0 = bandai_ic == 16'd0;
 
-    assign irq = m3_irq_n | iflag_n;
+    assign irq = m3_irq_n | iflag_n | (M == 8'd5 && m5_irq);
 
-    // ---- reads (Namco 163's counter) ----
-    assign rd_hit = M == 8'd19 && b_addr[15:12] == 4'h5;
-    assign rd_q = b_addr[11] ? {ien[0], ic_t[14:8]} : ic_t[7:0];     // (this cycle counted, as the model reads)
+    // ---- reads: Namco 163's counter, MMC5's, the EEPROM's line ----
+    wire n163_hit = M == 8'd19 && b_addr[15:12] == 4'h5;
+    wire [7:0] n163_q = b_addr[11] ? {ien[0], ic_t[14:8]} : ic_t[7:0];     // (this cycle counted, as the model reads)
+    wire ee_hit = ee_on && b_addr[15:13] == 3'b011;
+    assign rd_hit = n163_hit || (M == 8'd5 && m5_hit) || ee_hit;
+    assign rd_q = M == 8'd5 ? m5_q : ee_hit ? {bus_r[7:5], ee_line, bus_r[3:0]} : n163_q;
+
+    // ---- MMC5 ----
+    nes_mmc5 mmc5 (
+        .clk(clk), .rst(rst || M != 8'd5), .dot_ce(dot_ce), .cpu_ce(cpu_ce),
+        .b_addr(b_addr), .b_rw(b_rw), .b_dout(b_dout),
+        .dot(ppu_dot), .line(ppu_line), .ren(ppu_ren), .spr16(ppu_spr16),
+        .p_addr(p_addr), .p_pre(p_pre), .p_waddr(p_waddr), .p_we(p_we), .p_wdata(p_wdata),
+        .prg_bank(m5_pb), .prg_ram(m5_ram), .ram_ok(m5_ok), .chr_a(m5_chr_a), .chr_p(m5_chr_p),
+        .nt_page(m5_ntp), .nt_ovr(m5_ntovr), .nt_q(nt_q), .nt_wblock(m5_ntwb),
+        .rd_hit(m5_hit), .rd_q(m5_q), .irq(m5_irq)
+    );
+
+    // ---- Bandai's EEPROM (mapper 16, submappers 0 and 5: 24C02; 159: X24C01) ----
+    assign ee_use = ee_on;
+    nes_eeprom eeprom (
+        .clk(clk), .rst(rst || !ee_on), .c01(M == 8'd159),
+        .we(wr4 && ee_on && bandai_on && b_addr[3:0] == 4'd13), .d(b_dout),
+        .line(ee_line), .mem_a(ee_a), .mem_we(ee_we), .mem_d(ee_d), .mem_q(wram_q)
+    );
 
     wire [3:0] vk = {b_addr[15:12]} - 4'hb;             // VRC2/4: B000h.. as 0..3
     wire [2:0] vck = {vk[1:0], b1};
@@ -563,6 +627,8 @@ module nes_cart (
             end
         8'd206, 8'd76, 8'd88, 8'd95, 8'd154:
             if (b_addr[15:13] == 3'b100 && b_addr[0]) begin rw_en = 1'b1; rw_i = {1'b0, sel[2:0]}; end
+        8'd68: if (b_addr[15]) begin rw_en = 1'b1; rw_i = b_addr[14:12] == 3'd6 ? 4'd7 : b_addr[14:12] == 3'd7 ? 4'd6 : {1'b0, b_addr[14:12]}; end
+        8'd13: rw_en = b_addr[15];
         default: ;
         endcase
     end
@@ -627,11 +693,11 @@ module nes_cart (
                     end else begin m1_sr <= m1_in; m1_cnt <= m1_cnt + 3'd1; end
                 end
                 8'd2, 8'd3, 8'd7: bank <= b_dout;
-                8'd4, 8'd118: begin
+                8'd4, 8'd118, 8'd119: begin
                     case (m3_w)
                     3'd0: m3_sel <= b_dout;
                     3'd1: m3_r[m3_sel[2:0]] <= b_dout;
-                    3'd2: if (M == 8'd4) m3_mirror <= ~b_dout[0];
+                    3'd2: if (M != 8'd118) m3_mirror <= ~b_dout[0];
                     3'd3: ;
                     3'd4: m3_latch <= b_dout;
                     3'd5: begin m3_cnt <= 8'd0; m3_reload <= 1'b1; end
@@ -649,6 +715,7 @@ module nes_cart (
                 // everything else
                 case (M)
                 8'd9, 8'd10: if (b_addr[15:12] == 4'hf) mir <= b_dout[0] ? 2'd0 : 2'd1;
+                8'd68: if (b_addr[15:12] == 4'he) mir <= b_dout[1] ? b_dout[1:0] : {1'b0, !b_dout[0]};
                 8'd152: if (b_addr[15]) mir <= {1'b1, b_dout[7]};
                 8'd78: if (b_addr[15]) mir <= (cfg_alt || cfg_sub == 4'd3) ? {1'b0, b_dout[3]} : {1'b1, b_dout[3]};
                 8'd89: if (b_addr[15]) mir <= {1'b1, b_dout[3]};

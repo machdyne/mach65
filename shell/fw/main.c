@@ -340,9 +340,9 @@ static const char *load(const fat_entry_t *e, int tag)
 	fat_file_t f;
 	/* the mappers the machine has (model/nes_cart.h's list) */
 	static const uint8_t known[] = {
-		0, 1, 2, 3, 4, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 32, 33, 34,
-		48, 64, 65, 66, 67, 69, 70, 71, 73, 75, 76, 78, 79, 80, 82, 85, 87, 88, 89,
-		93, 94, 95, 97, 113, 118, 140, 146, 152, 153, 154, 158, 159, 180, 184, 185,
+		0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 13, 16, 18, 19, 21, 22, 23, 24, 25, 26, 32, 33, 34,
+		48, 64, 65, 66, 67, 68, 69, 70, 71, 73, 75, 76, 78, 79, 80, 82, 85, 87, 88, 89,
+		93, 94, 95, 97, 113, 118, 119, 140, 146, 152, 153, 154, 158, 159, 180, 184, 185,
 		206, 207, 210, 232
 	};
 	uint32_t prg, chr, mapper, sub = 0, done = 0, cart, ok = 0;
@@ -368,6 +368,8 @@ static const char *load(const fat_entry_t *e, int tag)
 		mb_snprintf(why, sizeof why, "Mapper %u: not there yet.", (unsigned)mapper);
 		return why;
 	}
+	if (mapper == 13 && !mem_chr16)
+		return "Mapper 13: Mozart ML2 only.";
 	if (buf[6] & 0x04)
 		return "Has a trainer: not there.";
 	if ((buf[6] & 0x08) && mapper != 78)		/* (78 uses the bit to say which board) */
@@ -377,6 +379,8 @@ static const char *load(const fat_entry_t *e, int tag)
 	if (e->size < 16 + prg + chr)
 		return "The file is too short.";
 	battery = (buf[6] >> 1) & 1;
+	if (mapper == 159 || (mapper == 16 && sub == 5))
+		battery = 1;		/* the serial EEPROM: kept in the cartridge RAM's first bytes */
 	cart = mapper << 24 | ((buf[6] >> 3) & 1) | (buf[6] & 2) | ((buf[6] & 1) << 3) | (chr ? 0 : 0x10) | 0x20
 	     | (sub & 3) << 6 | (sub >> 2) << 14
 	     | (((prg >> 13) - 1) << 8) | ((chr ? (chr >> 10) - 1 : 7) << 16);

@@ -41,6 +41,27 @@ typedef struct {
     uint8_t s0line;
 } nes_ppu_t;
 
+/* MMC5's state (nes_cart.h says what each is) */
+typedef struct {
+    uint8_t prg_mode, chr_mode, prot1, prot2, ex_mode, nt_map, fill_tile, fill_attr;
+    uint8_t prg[5];             /* 5113h-5117h */
+    uint16_t chr_a[8], chr_b[4];/* 5120h-5127h, 5128h-512Bh: ten bits, 5130h's at the write on top */
+    uint8_t chr_hi, last_b;     /* 5130h; the last pattern registers written were 5128h-512Bh */
+    uint8_t split_ctl, split_scroll, split_bank, split_y;
+    uint8_t irq_target, irq_en, irq_pend, in_frame, line_cnt;
+    uint8_t mul_a, mul_b;
+    uint8_t ext;                /* the tile being fetched: its byte of extended attributes */
+    uint8_t ex[1024];           /* its own RAM */
+} mmc5_t;
+
+/* A serial EEPROM (Bandai's boards): the lines, and where the chip is in a transfer */
+typedef struct {
+    uint8_t scl, sda;           /* as last driven */
+    uint8_t out;                /* what the chip drives on SDA (1: let go) */
+    uint8_t rw_host;            /* the processor has let go of the data line */
+    uint8_t state, bits, byte, addr, rw;
+} eeprom_t;
+
 typedef struct nes {
     m65_t cpu;
     nes_ppu_t ppu;
@@ -55,7 +76,7 @@ typedef struct nes {
     uint8_t vram[0x800];
     /* the cartridge */
     const uint8_t *prg; uint32_t prg_mask;
-    const uint8_t *chr; uint32_t chr_mask; uint8_t chr_ram[0x2000]; int has_chr_ram;
+    const uint8_t *chr; uint32_t chr_mask; uint8_t chr_ram[0x4000]; int has_chr_ram;  /* (16 KB: mapper 13's) */
     int mapper;                 /* the iNES number: nes_cart.h has the ones there are */
     uint8_t sub;                /* the NES 2.0 submapper, or 0 */
     uint8_t alt, batt;          /* the header's "four screens" and battery bits (some mappers' variants) */
@@ -76,6 +97,8 @@ typedef struct nes {
     int16_t ipre;               /* VRC's prescaler, RAMBO-1's */
     uint8_t idly;               /* RAMBO-1, TC0690: cycles until a request shows */
     uint8_t reads2007;          /* mapper 185: reads of 2007h since reset (to two) */
+    mmc5_t m5;
+    eeprom_t ee;                /* its bytes are the first of wram[] */
     /* controllers: bit 0 A, 1 B, 2 Select, 3 Start, 4 Up, 5 Down, 6 Left, 7 Right */
     uint8_t pad[2], pad_sh[2], strobe;
     /* sprite DMA */

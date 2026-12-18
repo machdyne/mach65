@@ -34,16 +34,16 @@ The number is the one in a cartridge image's header (iNES).
 | 4 | MMC3 | program in 8 KB, patterns in 1 and 2 KB, the name tables' layout; **a line counter with an interrupt** | 15 test programs of the counter itself: what clocks it, to the dot |
 | 7 | AxROM | program in 32 KB, one name table or the other | one demonstration program runs, model and gateware alike; **no test program** |
 
-And 54 more (`model/nes_cart.h` says what each does;
+And 58 more (`model/nes_cart.h` says what each does;
 `rtl/nes/nes_cart.v` is the same in gateware):
 
 | | Mappers |
 |---|---|
-| Nintendo | 9 MMC2, 10 MMC4 (patterns switched by the picture unit's own fetches of tiles FDh and FEh), 118 TxSROM (MMC3 with the name tables from the patterns' bank) |
+| Nintendo | 5 MMC5 (below); 9 MMC2, 10 MMC4 (patterns switched by the picture unit's own fetches of tiles FDh and FEh); 118 TxSROM (MMC3 with the name tables from the patterns' bank); 119 TQROM (MMC3 with 8 KB of pattern RAM beside the ROM, by bank bit 6); 13 CPROM (16 KB of pattern RAM, **Mozart ML2 only**) |
 | Konami | 21, 22, 23, 25 VRC2 and VRC4; 24, 26 VRC6; 85 VRC7; 73 VRC3; 75 VRC1 |
 | Namco | 206 (Namco 108) and its boards 76, 88, 95, 154; 19 Namco 163; 210 Namco 175 and 340 |
-| Sunsoft | 69 FME-7, 67 Sunsoft-3, 89 and 93 Sunsoft-2, 184 Sunsoft-1 |
-| Bandai | 16, 153, 159 FCG and LZ93D50 |
+| Sunsoft | 69 FME-7, 68 Sunsoft-4, 67 Sunsoft-3, 89 and 93 Sunsoft-2, 184 Sunsoft-1 |
+| Bandai | 16, 153, 159 FCG and LZ93D50, with the serial EEPROM where there is one (below) |
 | Taito | 33 TC0190, 48 TC0690, 80 and 207 X1-005, 82 X1-017 |
 | Irem | 32 G-101, 65 H3001, 78, 97 |
 | Jaleco | 18 SS88006, 87, 140 |
@@ -60,11 +60,37 @@ Diver's board if the header's "four screens" bit is set; 210 is the
 Namco 175 if the header says battery; 185's patterns are off for the
 first two reads of 2007h; 16 answers at both 6000h and 8000h.
 
+**MMC5** (mapper 5): the four program and pattern bank modes, 8 KB
+of its RAM (at 6000h and in the program banks, with the two-register
+write protection), the separate pattern banks of 8x16 sprites, the
+name-table map with the fill tile and ExRAM as a name table, ExRAM's
+four modes with extended attributes (a bank and a palette per tile),
+the vertical split, the line counter with its interrupt and in-frame
+flag, and the multiplier. Not there: its sound (the two pulse channels
+and the PCM), RAM over 8 KB (the KOEI games' 32 and 64 KB), and the
+timer of the later boards. Patterns up to 256 KB, programs up to
+512 KB.
+
+**Bandai's EEPROM**: mapper 159 and mapper 16 with submapper 0 or 5
+have the serial EEPROM, an X24C01 (128 bytes) on 159 and a 24C02
+(256 bytes) on 16; its bytes are the save, kept on the card as a
+battery's RAM is, whatever the header says. The 24C02 sends a byte's
+bits from the top, as the data sheet has it; the X24C01's order
+(from the bottom) is from memory of its data sheet, not checked
+against one (`make check-eeprom` drives both, model and gateware).
+
+**Sunsoft-4** (mapper 68): the program and pattern banks and the
+mirroring; not the name tables from the pattern ROM (After Burner
+uses them), which would need main memory read for name tables too.
+**CPROM** (13) needs 16 KB of pattern RAM, which only Mozart ML2's
+build has; Lakritz refuses the image.
+
 **How they are tested**: every one of them runs a program of random
 writes and reads to the cartridge's addresses, with the picture on
 and interrupts allowed, model against gateware, every processor cycle
 and every dot of 60 frames (`make check-maps`: `roms/nes/mapstress`,
-`tools/nesmaps.py`, 61 images). That proves the gateware is the model.
+`tools/nesmaps.py`, 66 images); on the DDR3 boards' early pattern
+address too, which must name the block the picture unit then reads. That proves the gateware is the model.
 **What proves the model is the cartridges** is only that it was
 written from their published descriptions (the NESdev wiki's pages);
 **no game on these mappers has been tried yet**, and no test program
@@ -102,11 +128,10 @@ What is not the real thing about them:
 - Sizes are powers of two. Four-screen cartridges (but mapper 78's
   board) and images with a trainer are refused.
 - Of the newer mappers: no sound of their own (VRC6, VRC7, Namco 163,
-  Sunsoft 5B: the Famicom's cartridges only); no name tables or
-  patterns from ROM where the chip allows it (Namco 163, VRC6; so not
-  Sunsoft-4, mapper 68); no Bandai serial EEPROM (159's and some 16's
-  saves); no Namco 163 sound memory at 4800h. The bus conflicts of the
-  discrete boards are not there either.
+  Sunsoft 5B, MMC5: the Famicom's cartridges only); no name tables
+  from ROM where the chip allows it (Namco 163, VRC6, Sunsoft-4); no
+  Namco 163 sound memory at 4800h. The bus conflicts of the discrete
+  boards are not there either.
 - Memory at 6000h: from the card it is always there and writable,
   whatever the image's header says, and **kept on the card if the
   header says there is a battery** ([shell.md](shell.md)); it is
@@ -115,9 +140,8 @@ What is not the real thing about them:
 
 ## What is not there
 
-- **Other mappers**: MMC5 (5), Sunsoft-4 (68), the boards with 16 KB
-  of pattern RAM or both kinds (13, 119), multicarts, the Famicom Disk
-  System.
+- **Other mappers**: multicarts and the rarer boards; the Famicom
+  Disk System. MMC5 with more than 8 KB of RAM.
 - **PAL** timing.
 - The Famicom's extras (expansion sound, the disk system, the microphone).
 

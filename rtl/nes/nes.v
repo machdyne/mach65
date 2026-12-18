@@ -22,7 +22,8 @@
  */
 `default_nettype none
 module nes #(
-    parameter ODD_SKIP = 1          // 0, for display tests only (nes_ppu.v)
+    parameter ODD_SKIP = 1,         // 0, for display tests only (nes_ppu.v)
+    parameter CHR16 = 0             // 16 KB of pattern RAM (mapper 13), not 8
 ) (
     input  wire        clk,
     input  wire        dot_ce,
@@ -200,10 +201,10 @@ module nes #(
     // ---- the memory map ----
     wire sel_ram  = (b_addr[15:13] == 3'b000);
     wire sel_ppu  = (b_addr[15:13] == 3'b001);
-    wire prg6, wram_off, cart_hit;
-    wire [7:0] cart_q;
-    wire sel_prg  = b_addr[15] || (b_addr[15:13] == 3'b011 && prg6);
-    wire sel_wram = (b_addr[15:13] == 3'b011) && cfg_wram && !wram_off && !prg6;
+    wire prg6, wram_off, cart_hit, cart_ram, wram_wp, ee_use, ee_we;
+    wire [7:0] cart_q, ee_a, ee_d;
+    wire sel_prg  = (b_addr[15] && !cart_ram) || (b_addr[15:13] == 3'b011 && prg6);
+    wire sel_wram = ((b_addr[15:13] == 3'b011) && cfg_wram && !wram_off && !prg6) || cart_ram;
     wire sel_apu  = (b_addr[15:5] == 11'b0100_0000_000) && (b_addr[4:0] <= 5'h17);
     wire sel_j1   = (b_addr == 16'h4016);
     wire sel_j2   = (b_addr == 16'h4017);
@@ -231,15 +232,16 @@ module nes #(
     // is taken at the end). The clock after the end is free.
     reg  ce_d = 1'b0, sav_cap = 1'b0;
     wire sav_slot = sav_req && !sav_cap && !sav_ack && (mrst || (ce_d && !cpu_ce));
-    wire [12:0] wram_a = sav_slot ? sav_addr : b_addr[12:0];
-    assign sav_dirty = !mrst && cpu_ce && sel_wram && !b_rw;
+    wire [12:0] wram_a = sav_slot ? sav_addr : ee_use ? {5'd0, ee_a} : b_addr[12:0];
+    assign sav_dirty = !mrst && cpu_ce && ((sel_wram && !b_rw && !wram_wp) || ee_we);
     initial begin sav_ack = 1'b0; sav_q = 8'd0; end
     integer i1;
     initial for (i1 = 0; i1 < 8192; i1 = i1 + 1) wram[i1] = 8'd0;
     always @(posedge clk) begin
         wram_q <= wram[wram_a];
         if (sav_slot && sav_we) wram[wram_a] <= sav_d;
-        else if (cpu_ce && sel_wram && !b_rw) wram[wram_a] <= b_dout;
+        else if (cpu_ce && ee_we) wram[wram_a] <= ee_d;
+        else if (cpu_ce && sel_wram && !b_rw && !wram_wp) wram[wram_a] <= b_dout;
         ce_d <= cpu_ce;
         sav_cap <= sav_slot;
         if (sav_cap) sav_q <= wram_q;
@@ -307,33 +309,43 @@ module nes #(
     wire        chr_off;
     wire [17:0] chr_waddr;
     wire [13:0] p_pre;
+    wire        nt_ovr, nt_wblock, chr_ram_r, chr_ram_w;
+    wire [7:0]  nt_q;
     wire [10:0] nt_ra = {nt_page[p_addr[11:10]], p_addr[9:0]};
     wire [10:0] nt_wa = {nt_page[p_waddr[11:10]], p_waddr[9:0]};
     always @(posedge clk) begin
         vram_q <= vram[nt_ra];
-        if (p_we && p_waddr[13]) vram[nt_wa] <= p_wdata;
+        if (p_we && p_waddr[13] && !nt_wblock) vram[nt_wa] <= p_wdata;
     end
-    reg [7:0] cram [0:8191];
+    // the pattern RAM: 8 KB, or 16 (CHR16: mapper 13)
+    localparam CRAM = CHR16 ? 16384 : 8192;
+    localparam CW = CHR16 ? 14 : 13;
+    reg [7:0] cram [0:CRAM-1];
     reg [7:0] cram_q;
     integer i2;
-    initial for (i2 = 0; i2 < 8192; i2 = i2 + 1) cram[i2] = 8'd0;
+    initial for (i2 = 0; i2 < CRAM; i2 = i2 + 1) cram[i2] = 8'd0;
     always @(posedge clk) begin
-        cram_q <= cram[chr_addr[12:0]];
-        if (p_we && !p_waddr[13] && cfg_chr_ram) cram[chr_waddr[12:0]] <= p_wdata;
+        cram_q <= cram[chr_addr[CW-1:0]];
+        if (p_we && !p_waddr[13] && (cfg_chr_ram || chr_ram_w)) cram[chr_waddr[CW-1:0]] <= p_wdata;
     end
-    wire [7:0] p_din = p_addr[13] ? vram_q : chr_off ? 8'hff : cfg_chr_ram ? cram_q : chr_data;
+    wire [7:0] p_din = p_addr[13] ? (nt_ovr ? nt_q : vram_q) : chr_off ? 8'hff : (cfg_chr_ram || chr_ram_r) ? cram_q : chr_data;
     assign prg_cs = sel_prg;
     assign chr_pre_cs = !p_pre[13] && !cfg_chr_ram;
-    assign chr_cs = !p_addr[13] && !cfg_chr_ram;
+    assign chr_cs = !p_addr[13] && !cfg_chr_ram && !chr_ram_r;
+    wire ppu_ren, ppu_spr16;
 
     nes_cart cart (
         .clk(clk), .rst(mrst), .dot_ce(dot_ce), .cpu_ce(cpu_ce),
         .cfg_mapper(cfg_mapper), .cfg_sub(cfg_sub), .cfg_mirror(cfg_mirror), .cfg_alt(cfg_alt), .cfg_batt(cfg_batt),
         .cfg_chr_ram(cfg_chr_ram), .cfg_prg_mask(cfg_prg_mask), .cfg_chr_mask(cfg_chr_mask),
         .b_addr(b_addr), .b_rw(b_rw), .b_dout(b_dout),
-        .p_addr(p_addr), .p_waddr(p_waddr), .p_pre(p_pre),
+        .p_addr(p_addr), .p_waddr(p_waddr), .p_pre(p_pre), .p_we(p_we), .p_wdata(p_wdata),
+        .ppu_dot(dot_w), .ppu_line(line_w), .ppu_ren(ppu_ren), .ppu_spr16(ppu_spr16), .bus_r(bus_r), .wram_q(wram_q),
         .prg_addr(prg_addr), .prg6(prg6), .chr_addr(chr_addr), .chr_waddr(chr_waddr), .chr_pre(chr_pre_addr),
-        .chr_off(chr_off), .nt_page(nt_page), .wram_off(wram_off), .rd_hit(cart_hit), .rd_q(cart_q), .irq(cart_irq)
+        .chr_off(chr_off), .nt_page(nt_page), .wram_off(wram_off), .rd_hit(cart_hit), .rd_q(cart_q),
+        .prg_ram(cart_ram), .wram_wp(wram_wp), .nt_ovr(nt_ovr), .nt_q(nt_q), .nt_wblock(nt_wblock),
+        .chr_ram_r(chr_ram_r), .chr_ram_w(chr_ram_w), .ee_use(ee_use), .ee_a(ee_a), .ee_we(ee_we), .ee_d(ee_d),
+        .irq(cart_irq)
     );
 
     nes_ppu #(.ODD_SKIP(ODD_SKIP)) ppu (
@@ -342,7 +354,7 @@ module nes #(
         .nmi(nmi),
         .addr(p_addr), .pre_addr(p_pre), .pre_tog(chr_pre_tog), .pre_fast(chr_pre_fast), .din(p_din), .we(p_we), .waddr(p_waddr), .wdata(p_wdata),
         .pix_stb(pix_stb), .pix(pix), .pix_x(pix_x), .pix_y(pix_y),
-        .dot(dot_w), .line(line_w), .odd(odd_w)
+        .dot(dot_w), .line(line_w), .odd(odd_w), .ren_o(ppu_ren), .spr16_o(ppu_spr16)
     );
     assign ppu_dot = dot_w;
     assign ppu_line = line_w;

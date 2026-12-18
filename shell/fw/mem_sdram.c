@@ -11,6 +11,7 @@ int mem_init(void (*say)(const char *line))
 	return 0;
 }
 const char *mem_note(void) { return 0; }
+const int mem_chr16 = 0;
 void mem_open(void) { }
 void mem_begin(int region) { io_wr(IO_LADDR, region ? 0x80000u : 0); }
 void mem_byte(uint8_t b) { io_wr(IO_LDATA, b); }

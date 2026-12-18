@@ -29,15 +29,19 @@
  *   TC0690, 80 207 Taito X1-005, 82 Taito X1-017, 64 158 Tengen
  *   RAMBO-1, 67 Sunsoft-3, 69 Sunsoft FME-7, 118 MMC3 with its name
  *   tables from the patterns' bank, 206 76 88 95 154 Namco 108
- * Not here: sound of their own (VRC6, VRC7, Namco 163, Sunsoft 5B),
- * name tables or patterns from ROM where the chip allows (Namco 163,
- * VRC6, Sunsoft-4), Bandai's serial EEPROM, Namco 163's sound memory.
+ *   5 MMC5 (below), 13 CPROM (16 KB of pattern RAM), 68 Sunsoft-4,
+ *   119 TQROM (MMC3 with pattern ROM and RAM both)
+ * Not here: sound of their own (VRC6, VRC7, Namco 163, Sunsoft 5B,
+ * MMC5), name tables from ROM where the chip allows (Namco 163, VRC6,
+ * Sunsoft-4), Namco 163's sound memory; MMC5's program RAM beyond
+ * 8 KB, its pattern ROM beyond 256 KB.
  *
  * Order within a processor cycle: the counters that count cycles move
  * first (cart_cycle), then the cycle's write is taken (cart_wr); the
  * gateware does the same in one clock, the write winning.
  *
- * Sources: NESDEV-MAP (each mapper's page), NESDEV-INES (submappers).
+ * Sources: NESDEV-MAP (each mapper's page), NESDEV-INES (submappers),
+ * EEPROM-DS (Bandai's serial EEPROMs, ee_*).
  */
 
 enum { MH = 0, MV = 1, MA = 2, MB = 3 };   /* n->mirror: horizontal, vertical, one-screen A, B */
@@ -45,9 +49,9 @@ enum { MH = 0, MV = 1, MA = 2, MB = 3 };   /* n->mirror: horizontal, vertical, o
 static int cart_known(int m)
 {
     static const uint8_t k[] = {
-        0, 1, 2, 3, 4, 7, 9, 10, 11, 16, 18, 19, 21, 22, 23, 24, 25, 26, 32, 33, 34,
-        48, 64, 65, 66, 67, 69, 70, 71, 73, 75, 76, 78, 79, 80, 82, 85, 87, 88, 89,
-        93, 94, 95, 97, 113, 118, 140, 146, 152, 153, 154, 158, 159, 180, 184, 185,
+        0, 1, 2, 3, 4, 5, 7, 9, 10, 11, 13, 16, 18, 19, 21, 22, 23, 24, 25, 26, 32, 33, 34,
+        48, 64, 65, 66, 67, 68, 69, 70, 71, 73, 75, 76, 78, 79, 80, 82, 85, 87, 88, 89,
+        93, 94, 95, 97, 113, 118, 119, 140, 146, 152, 153, 154, 158, 159, 180, 184, 185,
         206, 207, 210, 232
     };
     unsigned i;
@@ -75,6 +79,179 @@ static int vrc_ab(nes_t *n, uint16_t a)
 static int is_n340(nes_t *n) { return n->sub == 2 || (n->sub == 0 && !n->batt); }
 /* mapper 34: NINA-001 (patterns in ROM, 4 KB banks) or BNROM */
 static int is_nina1(nes_t *n) { return n->sub == 1 || (n->sub == 0 && !n->has_chr_ram && n->chr_mask > 0x1fff); }
+
+/* ---- MMC5 ----
+ * Program: four modes (one 32 KB bank, two of 16, 16 + 8 + 8, four of
+ * 8) from 5113h-5117h; bit 7 of 5114h-5116h chooses ROM (1) or the
+ * cartridge's RAM (0); 6000h-7FFFh is always RAM (5113h). Of the RAM
+ * there are 8 KB here, whatever the bank: games with more do not run.
+ * Writes to it need 5102h = 2 and 5103h = 1.
+ * Patterns: four modes (8, 4, 2, 1 KB), two sets of registers: with
+ * 8x16 sprites (and the picture on) 5120h-5127h serve the sprites,
+ * 5128h-512Bh the background; with 8x8 sprites the first set serves
+ * all; with the picture off, the set written last. 5130h gives the top
+ * bits of a register as it is written.
+ * Name tables: each quarter from 5105h: the console's two, MMC5's own
+ * 1 KB (ExRAM), or "fill": every tile 5106h, every attribute 5107h.
+ * ExRAM, by 5104h: 0 a name table; 1 the same and extended attributes
+ * (each tile's byte there: bits 5-0 its 4 KB pattern bank, under
+ * 5130h's two bits, bits 7-6 its palette); 2 memory for the processor;
+ * 3 the same, read only. In modes 0 and 1 the processor's writes count
+ * while the picture is drawn, and write 0 otherwise; its reads give
+ * nothing (the bus).
+ * Vertical split (5200h-5202h): the tiles left or right of a column
+ * come from ExRAM, scrolled by their own count of lines, with patterns
+ * from the 4 KB bank 5202h.
+ * Lines: on each line of the picture, at its fifth dot, with the
+ * picture on: the first of a frame sets "in frame" and its count to 0;
+ * each after counts up, and at 5203h's number asks (5204h bit 7 lets
+ * the request through). "In frame" ends, the request and count cleared
+ * with it, at line 240, when the picture is turned off, and when the
+ * processor reads the NMI vector. 5204h reads the request (7) and "in
+ * frame" (6), clearing the request. 5205h x 5206h: their product.
+ * Not here: its sound (5000h-5015h).
+ * The picture unit's fetch is told by its dot (nes_ppu.v hands the
+ * gateware the same): MMC5 itself counts the fetches.
+ */
+enum { F_NONE, F_NT, F_AT, F_BG, F_SP };
+static int m5_in_split(nes_t *n, int k);
+/* what the picture unit is fetching at this dot, and for the background which tile (0-33) */
+static int m5_fetch(nes_t *n, int *k)
+{
+    const nes_ppu_t *p = &n->ppu;
+    int d = p->dot, l = p->line, q = (d - 1) & 7;
+    *k = 34;
+    if (!(p->bg_en || p->spr_en) || !(l < 240 || l == 261) || d == 0) return F_NONE;
+    if (d >= 257 && d <= 320) return F_SP;
+    if (d <= 256) *k = ((d - 1) >> 3) + 2;
+    else if (d <= 336) *k = (d - 321) >> 3;
+    return q < 2 ? F_NT : q < 4 ? F_AT : F_BG;
+}
+static int m5_prg(nes_t *n, int s, int *ram)
+{
+    const mmc5_t *m = &n->m5;
+    int v;
+    switch (m->prg_mode) {
+    case 0: v = m->prg[4] | 0x80; v = (v & 0xfc) | s; break;
+    case 1: v = m->prg[s < 2 ? 2 : 4]; if (s >= 2) v |= 0x80; v = (v & 0xfe) | (s & 1); break;
+    case 2: if (s < 2) v = (m->prg[2] & 0xfe) | s; else v = m->prg[s + 1] | (s == 3 ? 0x80 : 0); break;
+    default: v = m->prg[s + 1] | (s == 3 ? 0x80 : 0); break;
+    }
+    if (ram) *ram = !(v & 0x80);
+    return v & 0x7f;
+}
+static int m5_ram_ok(nes_t *n) { return (n->m5.prot1 & 3) == 2 && (n->m5.prot2 & 3) == 1; }
+/* The 1 KB pattern bank for a fetch of `a` (below 2000h) */
+static uint32_t m5_chr(nes_t *n, uint16_t a)
+{
+    const mmc5_t *m = &n->m5;
+    const nes_ppu_t *p = &n->ppu;
+    int k, f = m5_fetch(n, &k), s = (a >> 10) & 7, b;
+    uint32_t v;
+    if (f == F_BG && m5_in_split(n, k)) return (((uint32_t)m->split_bank << 12) | (a & 0xfff)) & n->chr_mask;
+    if (f == F_BG && m->ex_mode == 1)
+        return (((uint32_t)(m->chr_hi & 3) << 18) | ((uint32_t)(m->ext & 0x3f) << 12) | (a & 0xfff)) & n->chr_mask;
+    b = p->spr16 && (f == F_NONE ? m->last_b : f != F_SP);
+    switch (m->chr_mode) {
+    case 0: v = (b ? m->chr_b[3] : m->chr_a[7]) & 0xff; v = v * 8 + s; break;
+    case 1: v = (b ? m->chr_b[3] : m->chr_a[s | 3]) & 0xff; v = v * 4 + (s & 3); break;
+    case 2: v = b ? m->chr_b[(s & 3) | 1] : m->chr_a[s | 1]; v = (((v >> 8) & 1) << 8 | (v & 0xff)) * 2 + (s & 1); break;
+    default: v = b ? m->chr_b[s & 3] : m->chr_a[s]; break;
+    }
+    return ((v << 10) | (a & 0x3ff)) & n->chr_mask;
+}
+/* the background tile `k` (0-33) is in the split */
+static int m5_in_split(nes_t *n, int k)
+{
+    const mmc5_t *m = &n->m5;
+    int t = m->split_ctl & 31;
+    return (m->split_ctl & 0x80) && m->ex_mode <= 1 && k < 34 && ((m->split_ctl & 0x40) ? k >= t : k < t);
+}
+/* the split's tile `k` on its current line: its name byte, or its attribute (as four copies) */
+static uint8_t m5_split(nes_t *n, int k, int attr)
+{
+    const mmc5_t *m = &n->m5;
+    int row = (m->split_y >> 3) & 31, col = k & 31;
+    if (!attr) return m->ex[(row << 5) | col];
+    return (uint8_t)(((m->ex[0x3c0 | ((row >> 2) << 3) | (col >> 2)] >> (((row & 2) << 1) | (col & 2))) & 3) * 0x55);
+}
+/* A read of the name tables (2000h-3EFFh) */
+static uint8_t m5_nt(nes_t *n, uint16_t a)
+{
+    const mmc5_t *m = &n->m5;
+    int k, f = m5_fetch(n, &k), src = (m->nt_map >> (2 * ((a >> 10) & 3))) & 3;
+    if ((f == F_NT || f == F_AT) && m5_in_split(n, k)) return m5_split(n, k, f == F_AT);
+    if (f == F_AT && m->ex_mode == 1) return (uint8_t)(((m->ext >> 6) & 3) * 0x55);
+    switch (src) {
+    case 0: case 1: return n->vram[(a & 0x3ff) | (src << 10)];
+    case 2: return m->ex_mode <= 1 ? m->ex[a & 0x3ff] : 0;
+    default: return (a & 0x3ff) >= 0x3c0 ? (uint8_t)((m->fill_attr & 3) * 0x55) : m->fill_tile;
+    }
+}
+static void m5_nt_wr(nes_t *n, uint16_t a, uint8_t v)
+{
+    int src = (n->m5.nt_map >> (2 * ((a >> 10) & 3))) & 3;
+    if (src < 2) n->vram[(a & 0x3ff) | (src << 10)] = v;
+    else if (src == 2 && n->m5.ex_mode <= 1) n->m5.ex[a & 0x3ff] = v;
+}
+static void m5_frame_end(mmc5_t *m) { m->in_frame = 0; m->irq_pend = 0; m->line_cnt = 0; }
+/* before each dot: a tile's first dot takes its ExRAM byte; a line's fifth counts it (both where no read in that dot uses them: nes_mmc5.v) */
+static void m5_dot(nes_t *n)
+{
+    mmc5_t *m = &n->m5;
+    const nes_ppu_t *p = &n->ppu;
+    int k, f = m5_fetch(n, &k);
+    if (f == F_NT && ((p->dot - 1) & 7) == 0) m->ext = m->ex[p->addr & 0x3ff];
+    if (p->line == 240 && p->dot == 0) m5_frame_end(m);
+    if (p->dot == 5 && p->line < 240 && (p->bg_en || p->spr_en)) {
+        if (!m->in_frame) { m->in_frame = 1; m->line_cnt = 0; m->split_y = m->split_scroll; }
+        else {
+            m->line_cnt++;
+            if (m->line_cnt == m->irq_target) m->irq_pend = 1;
+            m->split_y = m->split_y == 239 ? 0 : (uint8_t)(m->split_y + 1);
+        }
+    }
+}
+static int m5_rd(nes_t *n, uint16_t a, uint8_t *v)
+{
+    mmc5_t *m = &n->m5;
+    if (a == 0x5204) { *v = (uint8_t)(m->irq_pend << 7 | m->in_frame << 6); m->irq_pend = 0; return 1; }
+    if (a == 0x5205) { *v = (uint8_t)(m->mul_a * m->mul_b); return 1; }
+    if (a == 0x5206) { *v = (uint8_t)((m->mul_a * m->mul_b) >> 8); return 1; }
+    if (a >= 0x5c00 && a < 0x6000 && m->ex_mode >= 2) { *v = m->ex[a & 0x3ff]; return 1; }
+    return 0;
+}
+static void m5_wr(nes_t *n, uint16_t a, uint8_t d)
+{
+    mmc5_t *m = &n->m5;
+    if (a >= 0x5c00 && a < 0x6000) {
+        if (m->ex_mode <= 1) m->ex[a & 0x3ff] = m->in_frame ? d : 0;
+        else if (m->ex_mode == 2) m->ex[a & 0x3ff] = d;
+        return;
+    }
+    if (a >= 0x5120 && a <= 0x5127) { m->chr_a[a & 7] = (uint16_t)((m->chr_hi & 3) << 8 | d); m->last_b = 0; return; }
+    if (a >= 0x5128 && a <= 0x512b) { m->chr_b[a & 3] = (uint16_t)((m->chr_hi & 3) << 8 | d); m->last_b = 1; return; }
+    if (a >= 0x5113 && a <= 0x5117) { m->prg[a - 0x5113] = d; return; }
+    switch (a) {
+    case 0x5100: m->prg_mode = d & 3; break;
+    case 0x5101: m->chr_mode = d & 3; break;
+    case 0x5102: m->prot1 = d & 3; break;
+    case 0x5103: m->prot2 = d & 3; break;
+    case 0x5104: m->ex_mode = d & 3; break;
+    case 0x5105: m->nt_map = d; break;
+    case 0x5106: m->fill_tile = d; break;
+    case 0x5107: m->fill_attr = d & 3; break;
+    case 0x5130: m->chr_hi = d & 3; break;
+    case 0x5200: m->split_ctl = d; break;
+    case 0x5201: m->split_scroll = d; break;
+    case 0x5202: m->split_bank = d; break;
+    case 0x5203: m->irq_target = d; break;
+    case 0x5204: m->irq_en = d >> 7; break;
+    case 0x5205: m->mul_a = d; break;
+    case 0x5206: m->mul_b = d; break;
+    default: break;
+    }
+}
 
 static int prg_bank(nes_t *n, int s)
 {
@@ -106,7 +283,9 @@ static int prg_bank(nes_t *n, int s)
         return ((s == 0) == !(n->sel & 0x40)) ? r[6] : r[15];
     case 206: case 76: case 88: case 95: case 154:
         return s < 2 ? r[6 + s] & 15 : 0xfc + s;
-    default: return 0xfc + s;      /* 87, 184, 185, 118 is MMC3's */
+    case 68: return s < 2 ? (r[6] & 15) * 2 + s : 0xfc + s;
+    case 5: return m5_prg(n, s, 0);
+    default: return 0xfc + s;      /* 87, 184, 185, 13; 118 and 119 are MMC3's */
     }
 }
 
@@ -130,6 +309,8 @@ static int chr_bank(nes_t *n, int s)
     case 210: case 32: case 65: case 69:
         return n->c[s];
     case 22: return (n->c[s] >> 1);
+    case 68: return r[s >> 1] * 2 + lo;
+    case 13: return s < 4 ? s : (r[0] & 3) * 4 + (s & 3);       /* (in the 16 KB of RAM) */
     case 67: return n->c[s >> 1] * 2 + lo;
     case 33: case 48: return s < 4 ? n->c[s >> 1] * 2 + lo : n->c[s - 2];
     case 80: case 207: case 82: {
@@ -160,6 +341,7 @@ static int nt_page(nes_t *n, int q)
     int m = n->mirror;
     switch (n->mapper) {
     case 118: case 158: return (chr_bank(n, q) >> 7) & 1;
+    case 5: return (n->m5.nt_map >> (2 * q)) & 1;       /* (2 and 3: m5_nt) */
     case 95: return (n->r[q >> 1] >> 5) & 1;
     case 207: return (n->c[q >> 1] >> 7) & 1;
     case 19: return n->r[8 + q] & 1;
@@ -178,6 +360,7 @@ static int prg6_bank(nes_t *n)
 static int wram6_off(nes_t *n)
 {
     if (n->mapper == 69) return (n->r[8] & 0xc0) == 0x40;
+    if (n->mapper == 68) return !(n->r[6] & 0x10);
     return 0;
 }
 /* Mapper 185's patterns switched off: reads give FFh */
@@ -191,6 +374,7 @@ static int chr_off(nes_t *n)
 /* A read the cartridge answers (4020h-5FFFh): 1, with the byte */
 static int cart_rd(nes_t *n, uint16_t a, uint8_t *v)
 {
+    if (n->mapper == 5) return m5_rd(n, a, v);
     if (n->mapper == 19 && (a & 0xf800) == 0x5000) { *v = (uint8_t)n->ic; return 1; }
     if (n->mapper == 19 && (a & 0xf800) == 0x5800) { *v = (uint8_t)((n->ic >> 8) | (n->ien << 7)); return 1; }
     return 0;
@@ -260,6 +444,9 @@ static void cart_cycle(nes_t *n)
     case 64: case 158:
         if (n->mode & 1) { if (++n->ipre == 4) { n->ipre = 0; rambo_clock(n); } }
         break;
+    case 5:                     /* the picture turned off ends the frame */
+        if (!(n->ppu.bg_en || n->ppu.spr_en) && n->m5.in_frame) m5_frame_end(&n->m5);
+        break;
     default: break;
     }
 }
@@ -274,7 +461,7 @@ static void cart_dot(nes_t *n, int third)
     uint16_t pa = n->ppu.addr, p = n->p_prev;
     int a12 = (pa >> 12) & 1;
     if (a12 && !n->a12_prev && n->a12_low >= 4) {
-        if (n->mapper == 4 || n->mapper == 118) m3_clock(n);
+        if (n->mapper == 4 || n->mapper == 118 || n->mapper == 119) m3_clock(n);
         else if (n->mapper == 48 || ((n->mapper == 64 || n->mapper == 158) && !(n->mode & 1))) rambo_clock(n);
     }
     if (a12) n->a12_low = 0;
@@ -289,6 +476,7 @@ static void cart_dot(nes_t *n, int third)
         if (t == 0x1fe8) n->latch1 = 1;
     }
     n->p_prev = pa;
+    if (n->mapper == 5) m5_dot(n);
 }
 
 /* ---- the processor's writes, 4020h-FFFFh (the old mappers' in nes.c) ---- */
@@ -305,11 +493,106 @@ static void vrc_irq_wr(nes_t *n, int k, uint8_t d)
     }
 }
 
+/* ---- Bandai's serial EEPROM ----
+ * 24C02 (256 bytes; mapper 16 submappers 0 and 5): the usual two-wire
+ * transfer, most significant bit first: start, the device's byte
+ * (1010xxx and read/write), for a write the address and data bytes (an
+ * 8-byte page: the address's low three bits wrap), for a read the bytes
+ * from the address on, each acknowledged by the reader; stop.
+ * X24C01 (128 bytes; mapper 159): no device byte: after the start the
+ * seven address bits and read/write in one byte; pages of 4 bytes.
+ * Its bytes are taken least significant bit first here (from memory of
+ * the part: a different order would only scramble where bytes go, the
+ * same way for reading as for writing). The bytes are the first of the
+ * cartridge RAM's, saved as a battery's would be.
+ * The processor drives the lines with 800Dh (bit 5 the clock, 6 the
+ * data, 7 letting go of the data to read) and reads the data line at
+ * 6000h-7FFFh, bit 4. A write takes no time here (the part needs 5 ms
+ * and does not answer meanwhile).
+ */
+enum { EE_IDLE, EE_DEV, EE_ADDR, EE_WADDR, EE_WRITE, EE_READ, EE_ACK, EE_ACKED, EE_DONE };
+static int ee_small(nes_t *n) { return n->mapper == 159; }
+static int ee_has(nes_t *n) { return n->mapper == 159 || (n->mapper == 16 && (n->sub == 0 || n->sub == 5)); }
+/* the data line as the processor reads it */
+static int ee_line(nes_t *n) { return n->ee.out & (n->ee.rw_host ? 1 : n->ee.sda); }
+static void ee_read_bit(nes_t *n)       /* (a clock's fall in a read) the next bit out */
+{
+    eeprom_t *e = &n->ee;
+    if (e->bits == 0) e->byte = n->wram[e->addr];
+    if (e->bits < 8) { e->out = (uint8_t)((ee_small(n) ? e->byte >> e->bits : e->byte >> (7 - e->bits)) & 1); e->bits++; }
+    else if (e->bits == 8) { e->out = 1; e->bits = 9; }     /* the reader's acknowledge */
+}
+static void ee_wr(nes_t *n, uint8_t d)
+{
+    eeprom_t *e = &n->ee;
+    int scl = (d >> 5) & 1, host = (d & 0x80) ? 1 : (d >> 6) & 1;
+    int was = e->out & e->sda, now;
+    e->rw_host = 0;
+    now = e->out & host;
+    if (e->scl && scl && was && !now) {                     /* start */
+        e->state = ee_small(n) ? EE_ADDR : EE_DEV; e->bits = 0; e->byte = 0; e->out = 1;
+    } else if (e->scl && scl && !was && now) {              /* stop */
+        e->state = EE_IDLE; e->out = 1;
+    } else if (!e->scl && scl) {                            /* the clock rises: a bit is taken */
+        int bit = now;
+        switch (e->state) {
+        case EE_DEV: case EE_ADDR: case EE_WADDR: case EE_WRITE:
+            if (ee_small(n)) e->byte = (uint8_t)(e->byte | bit << e->bits);
+            else e->byte = (uint8_t)(e->byte << 1 | bit);
+            if (++e->bits == 8) {
+                int next = EE_DONE;
+                switch (e->state) {
+                case EE_DEV: if ((e->byte & 0xf0) == 0xa0) next = (e->byte & 1) ? EE_READ : EE_WADDR; break;
+                case EE_ADDR: e->addr = e->byte & 0x7f; next = (e->byte & 0x80) ? EE_READ : EE_WRITE; break;
+                case EE_WADDR: e->addr = e->byte; next = EE_WRITE; break;
+                default:
+                    n->wram[e->addr] = e->byte;
+                    e->addr = ee_small(n) ? (uint8_t)((e->addr & 0x7c) | ((e->addr + 1) & 3)) : (uint8_t)((e->addr & 0xf8) | ((e->addr + 1) & 7));
+                    next = EE_WRITE;
+                    break;
+                }
+                e->rw = (uint8_t)next;              /* where to go after the acknowledge */
+                e->state = next == EE_DONE ? EE_DONE : EE_ACK;
+            }
+            break;
+        case EE_READ:
+            if (e->bits == 9) {
+                if (!bit) { e->addr = ee_small(n) ? (uint8_t)((e->addr + 1) & 0x7f) : (uint8_t)(e->addr + 1); e->bits = 0; }
+                else e->state = EE_DONE;
+            }
+            break;
+        default: break;
+        }
+    } else if (e->scl && !scl) {                            /* the clock falls: the chip's next output */
+        switch (e->state) {
+        case EE_ACK: e->out = 0; e->state = EE_ACKED; break;
+        case EE_ACKED:
+            e->out = 1; e->bits = 0; e->byte = 0; e->state = e->rw;
+            if (e->state == EE_READ) ee_read_bit(n);
+            break;
+        case EE_READ: ee_read_bit(n); break;
+        default: break;
+        }
+    }
+    e->scl = (uint8_t)scl; e->sda = (uint8_t)host;
+    e->rw_host = (d >> 7) & 1;
+}
+
 static void cart_wr2(nes_t *n, uint16_t a, uint8_t d)
 {
     uint8_t *r = n->r;
     int k, ab;
     switch (n->mapper) {
+    case 5: if (a < 0x6000) m5_wr(n, a, d); break;
+    case 13: if (a >= 0x8000) r[0] = d; break;
+    case 68:                    /* 8000h-BFFFh patterns, C000h-DFFFh name tables from ROM (not kept to), E000h mirroring, F000h program */
+        if (a < 0x8000) break;
+        k = (a >> 12) & 7;
+        if (k < 4) r[k] = d;
+        else if (k < 6) r[k] = d;
+        else if (k == 6) { r[7] = d; n->mirror = (uint8_t)((d & 3) == 0 ? MV : (d & 3) == 1 ? MH : (d & 3) == 2 ? MA : MB); }
+        else r[6] = d;
+        break;
     case 9: case 10:
         if (a < 0xa000) break;
         k = (a >> 12) - 0xa;
@@ -541,6 +824,7 @@ static void cart_wr2(nes_t *n, uint16_t a, uint8_t d)
         if (n->mapper != 16 || n->sub == 5) fcg = 0;
         if (!fcg && !lz) break;
         k = a & 15;
+        if (k == 13 && ee_has(n)) { ee_wr(n, d); break; }
         if (k < 8) { if (n->mapper == 153) n->x = d & 1; else n->c[k] = d; }
         else if (k == 8) r[8] = d & 15;
         else if (k == 9) { static const uint8_t m[4] = { MV, MH, MA, MB }; n->mirror = m[d & 3]; }

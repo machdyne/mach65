@@ -198,6 +198,7 @@ const char *mem_note(void) { return note[0] ? note : 0; }
 static int reg;
 static uint32_t off, acc, sum, count;
 
+const int mem_chr16 = 1;
 void mem_open(void)
 {
 	/* the engine lets go of the PHY a moment after the machine is switched off */

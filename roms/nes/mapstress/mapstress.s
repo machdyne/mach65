@@ -6,11 +6,12 @@
 ; The picture is on all the time, both pattern tables in use, sixty-four
 ; sprites of random tiles (FDh and FEh among them, which MMC2 and MMC4
 ; watch for), the name tables full. Meanwhile, at random: writes of
-; random bytes to random addresses from 4020h to FFFFh (half of them to
+; random bytes to random addresses from 4020h to FFFFh (some of them to
 ; the first sixteen addresses of a 4 KB block, where registers are
-; thickest), reads from there, interrupts allowed and not, the picture
+; thickest, and to MMC5's registers and RAM), reads from there, interrupts allowed and not, the picture
 ; unit's control changed (sprite size, pattern tables), reads of the
-; patterns through 2007h in vertical blank, waits of random length.
+; patterns and writes of the name tables through 2007h in vertical
+; blank, waits of random length.
 ; The interrupt handler writes at random too, which sooner or later
 ; acknowledges whatever asked.
 ;
@@ -131,7 +132,11 @@ main:   jsr rnd
         beq pctl                ; 12: the picture unit's control
         cmp #13
         beq wait                ; 13: a wait
-        ; 14, 15: one of the first sixteen addresses of a 4 KB block
+        cmp #15
+        bne :+
+        jmp m5                  ; 15: MMC5's registers and its RAM
+:
+        ; 14: one of the first sixteen addresses of a 4 KB block
         jsr rnd
         ora #$80
         and #$f0
@@ -200,6 +205,54 @@ rnd:    lda seed+1
         sta seed+1
         rts
 
+; MMC5: 5100h-513Fh, 5200h-5207h, its RAM at 5C00h-5FFFh; written, or read
+m5:     jsr rnd
+        and #3
+        beq @r51
+        cmp #1
+        beq @r51
+        cmp #2
+        beq @r52
+        jsr rnd                 ; the RAM
+        jsr rnd
+        and #3
+        ora #$5c
+        sta ptr+1
+        jsr rnd
+        sta ptr
+        jmp @go
+@r51:   lda #$51
+        sta ptr+1
+        jsr rnd                 ; (two draws: one after another their low bits follow each other)
+        jsr rnd
+        bmi @modes
+        and #$3f
+        sta ptr
+        jmp @go
+@modes: and #$07                ; half the time the modes, the name tables, the fill (5100h-5107h)
+        sta ptr
+        jmp @go
+@r52:   lda #$52
+        sta ptr+1
+        jsr rnd
+        jsr rnd
+        and #7
+        sta ptr
+@go:    jsr rnd
+        jsr rnd
+        lsr a
+        bcc @rd
+        jsr rnd                 ; the byte: three draws on, not following the address's
+        jsr rnd
+        jsr rnd
+        ldy #0
+        sta (ptr),y
+        jmp main
+@rd:    ldy #0
+        lda (ptr),y
+        sta tmp
+        jmp main
+
 nmi:    pha
         txa
         pha
@@ -224,6 +277,26 @@ nmi:    pha
         lda PPUDATA
         lda PPUDATA
 @noread:
+        ; and on others write a few name-table bytes through 2007h, then
+        ; read one back (MMC5's ExRAM, fill and maps answer these)
+        lda frame
+        and #3
+        cmp #2
+        bne @nowrite
+        jsr rnd
+        and #$0f
+        ora #$20
+        sta PPUADDR
+        jsr rnd
+        sta PPUADDR
+        ldx #4
+:       jsr rnd
+        sta PPUDATA
+        dex
+        bne :-
+        lda PPUDATA
+        lda PPUDATA
+@nowrite:
         ; a sprite or two moved, a tile changed
         lda frame
         and #$3f
@@ -254,7 +327,8 @@ nmi:    pha
 irq:    inc irqs
         bne @n
         inc irqs+1
-@n:     pha
+@n:     bit $5204               ; MMC5's acknowledge (others: nothing, or a counter read)
+        pha
         tya
         pha
         lda ptr

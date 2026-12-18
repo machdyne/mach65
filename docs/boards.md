@@ -50,18 +50,19 @@ and seeds.
 
 | Board | Bitstream | Logic (LUT4) | Block RAM |
 |---|---|---|---|
-| Lakritz | nes | about 19,500 of 24,288 (80%) | 51 of 56 |
+| Lakritz | nes | about 21,300 of 24,288 (87%) | 53 of 56 |
 | Lakritz | a2600 | about 12,100 (50%) | 39 of 56 |
-| Mozart ML2 | nes | about 22,500 of 43,848 (51%; estimated) | 51 of 108 |
+| Mozart ML2 | nes | about 24,300 of 43,848 (55%; estimated) | about 57 of 108 (estimated) |
 | Mozart ML2 | a2600 | about 15,000 (34%) | 39 of 108 |
 | Lakritz | nes-test | about 7,000 (29%) | 22 |
 
-The NES's pixel clock reaches about 32 MHz on Lakritz, for 25.2 needed.
+The NES's pixel clock reaches about 29 MHz on Lakritz, for 25.2 needed.
 
-Of the NES's 51 block RAMs: 32 are the I/O processor's 64 KB, 8 the
-cartridge's two 8 KB memories, 1 the USB host's packet buffer, the
+Of the NES's 53 block RAMs on Lakritz: 32 are the I/O processor's 64 KB, 8 the
+cartridge's two 8 KB memories (Mozart ML2's pattern RAM is 16 KB, 4 more),
+2 MMC5's ExRAM, 1 the USB host's packet buffer, the
 rest the machine, the display and the text. Of its logic, the
-cartridge (60 mappers) is about 3,600 LUTs, the I/O processor and its
+cartridge (64 mappers) is about 5,000 LUTs (MMC5 about 1,200 of them), the I/O processor and its
 devices about 3,500, Zeitlos's USB host controller about 3,300; on
 Mozart ML2, Zeitlos's DDR3 controller and the engine beside it are
 about 3,000 more. The USB host also takes two of the FPGA's multiplier

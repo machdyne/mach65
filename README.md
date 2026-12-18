@@ -21,7 +21,7 @@ Sister project of [Mach86](https://github.com/machdyne/mach86),
 
 | Machine | What is there |
 |---|---|
-| **NES** | The 6502 (without decimal mode), picture unit, sound unit, DMA, and **60 cartridge kinds** (mappers 0-4 and 7, MMC2/MMC4, Konami's VRCs, Namco's, Sunsoft's, Bandai's, Taito's, Irem's, Jaleco's, Tengen's and the common discrete boards); battery saves on the card. Not yet: MMC5, the Famicom's expansion sound, PAL ([docs/nes.md](docs/nes.md)) |
+| **NES** | The 6502 (without decimal mode), picture unit, sound unit, DMA, and **64 cartridge kinds** (mappers 0-4 and 7, MMC5, MMC2/MMC4, Konami's VRCs, Namco's, Sunsoft's, Bandai's, Taito's, Irem's, Jaleco's, Tengen's and the common discrete boards); battery and EEPROM saves on the card. Not yet: the Famicom's expansion sound, PAL ([docs/nes.md](docs/nes.md)) |
 | **Atari 2600** | The 6507, TIA, RIOT, and the cartridge boards 2K, 4K, F8, F6, F4 (with or without the Superchip), FA, E0, E7, 3F and F0. Not yet: FE, UA, DPC, the Supercharger, PAL, paddles ([docs/a2600.md](docs/a2600.md)) |
 
 Both run on **Lakritz** (SDRAM) and **Mozart with a Sechzig ML2**

@@ -22,6 +22,7 @@
  */
 static int prg_bank(nes_t *n, int s);
 static int chr_bank(nes_t *n, int s);
+static uint32_t m5_chr(nes_t *n, uint16_t a);
 static uint32_t cart_prg(nes_t *n, uint16_t a)
 {
     uint32_t i, b;
@@ -37,7 +38,7 @@ static uint32_t cart_prg(nes_t *n, uint16_t a)
         i = (b << 14) | (a & 0x3fff);
         break;
     case 2: i = ((a < 0xc000 ? n->bank : 0xffu) << 14) | (a & 0x3fff); break;
-    case 4: case 118: {
+    case 4: case 118: case 119: {
         int slot = (a >> 13) & 3, mode = (n->m3_sel >> 6) & 1;
         b = slot == 3 ? 0xff : slot == 1 ? n->m3_r[7] : (slot == 0) == !mode ? n->m3_r[6] : 0xfe;
         i = (b << 13) | (a & 0x1fff);
@@ -59,7 +60,8 @@ static uint32_t cart_chr(nes_t *n, uint16_t a)
         i = (b << 12) | (a & 0xfff);
         break;
     case 3: i = ((uint32_t)n->bank << 13) | (a & 0x1fff); break;
-    case 4: case 118:
+    case 5: return m5_chr(n, a);
+    case 4: case 118: case 119:
         if (n->m3_sel & 0x80) a ^= 0x1000;
         if (a < 0x1000) b = (n->m3_r[(a >> 11) & 1] & 0xfe) | ((a >> 10) & 1);
         else b = n->m3_r[2 + ((a >> 10) & 3)];
@@ -98,11 +100,11 @@ static void cart_wr(nes_t *n, uint16_t a, uint8_t d)
         }
         break;
     case 2: case 3: case 7: n->bank = d; break;
-    case 4: case 118:
+    case 4: case 118: case 119:
         switch (((a >> 12) & 6) | (a & 1)) {
         case 0: n->m3_sel = d; break;
         case 1: n->m3_r[n->m3_sel & 7] = d; break;
-        case 2: if (n->mapper == 4) n->mirror = d & 1 ? 0 : 1; break;
+        case 2: if (n->mapper != 118) n->mirror = d & 1 ? 0 : 1; break;
         case 3: break;                  /* memory protection: not kept */
         case 4: n->m3_latch = d; break;
         case 5: n->m3_cnt = 0; n->m3_reload = 1; break;
@@ -130,16 +132,31 @@ static uint16_t nt_index(nes_t *n, uint16_t a)
     else hi = nt_page(n, q);
     return (uint16_t)((a & 0x3ff) | (hi << 10));
 }
+/* TQROM (119): a bank number with bit 6 set is in the pattern RAM: 1, with the place there */
+static int chr_in_ram(nes_t *n, uint16_t a, uint32_t *at)
+{
+    uint32_t b;
+    if (n->mapper != 119) { *at = cart_chr(n, a) & (n->mapper == 13 ? 0x3fff : 0x1fff); return n->has_chr_ram; }
+    if (n->m3_sel & 0x80) a ^= 0x1000;
+    if (a < 0x1000) b = (n->m3_r[(a >> 11) & 1] & 0xfe) | ((a >> 10) & 1);
+    else b = n->m3_r[2 + ((a >> 10) & 3)];
+    *at = ((b & 7) << 10) | (a & 0x3ff);
+    return (b >> 6) & 1;
+}
 static uint8_t pmem_rd(nes_t *n, uint16_t a)
 {
+    uint32_t at;
     a &= 0x3fff;
-    if (a < 0x2000) return chr_off(n) ? 0xff : n->has_chr_ram ? n->chr_ram[cart_chr(n, a) & 0x1fff] : n->chr[cart_chr(n, a)];
+    if (a < 0x2000) return chr_off(n) ? 0xff : chr_in_ram(n, a, &at) ? n->chr_ram[at] : n->chr[cart_chr(n, a)];
+    if (n->mapper == 5) return m5_nt(n, a);
     return n->vram[nt_index(n, a)];
 }
 static void pmem_wr(nes_t *n, uint16_t a, uint8_t v)
 {
+    uint32_t at;
     a &= 0x3fff;
-    if (a < 0x2000) { if (n->has_chr_ram) n->chr_ram[cart_chr(n, a) & 0x1fff] = v; }
+    if (a < 0x2000) { if (chr_in_ram(n, a, &at)) n->chr_ram[at] = v; }
+    else if (n->mapper == 5) m5_nt_wr(n, a, v);
     else n->vram[nt_index(n, a)] = v;
 }
 static int pal_index(uint16_t a) { a &= 0x1f; return (a & 0x13) == 0x10 ? a & 0x0f : a; }
@@ -465,13 +482,22 @@ static uint8_t raw_cycle(nes_t *n, uint16_t a, int wr, uint8_t d)
                 if (!n->joy_last[i]) n->pad_sh[i] = (uint8_t)((n->pad_sh[i] >> 1) | 0x80);
             }
         } else {
-            int b6;
-            if (a >= 0x8000 && !wr)
+            int b6, ram = 1;
+            if (n->mapper == 5 && a >= 0x6000) {
+                /* MMC5: program RAM at 6000h, and in 8000h-DFFFh where a bank says so */
+                if (a >= 0x8000) m5_prg(n, (a >> 13) & 3, &ram);
+                if (ram && wr && m5_ram_ok(n)) n->wram[a & 0x1fff] = d;
+                else if (ram && !wr) v = n->wram[a & 0x1fff];
+                else if (!wr) v = n->prg[cart_prg(n, a)];
+                if (!wr && (a == 0xfffa || a == 0xfffb)) m5_frame_end(&n->m5);
+            } else if (a >= 0x8000 && !wr)
                 v = n->prg[cart_prg(n, a)];
             else if (a >= 0x8000)
                 cart_wr(n, a, d);
             else if (a >= 0x6000 && (b6 = prg6_bank(n)) >= 0) {
                 if (!wr) v = n->prg[(((uint32_t)b6 << 13) | (a & 0x1fff)) & n->prg_mask];
+            } else if (a >= 0x6000 && ee_has(n)) {
+                if (!wr) v = (uint8_t)((v & ~0x10) | (ee_line(n) << 4));    /* the EEPROM's data line; the rest is the bus */
             } else if (a >= 0x6000 && cart_wram(n) && !wram6_off(n)) {
                 if (wr) n->wram[a & 0x1fff] = d; else v = n->wram[a & 0x1fff];
             } else if (a >= 0x4020 && !wr)
@@ -488,7 +514,7 @@ static uint8_t raw_cycle(nes_t *n, uint16_t a, int wr, uint8_t d)
     /* the sound unit's requests as they were before this cycle; the
      * cartridge's as it is after this cycle's last dot (set by mmc3_test's
      * scanline timing) */
-    n->cpu.irq_line = n->apu.f_irq || n->apu.d_irq || n->m3_irq || n->iflag;
+    n->cpu.irq_line = n->apu.f_irq || n->apu.d_irq || n->m3_irq || n->iflag || (n->m5.irq_pend && n->m5.irq_en);
     av = nes_apu_tick(&n->apu, wr && a >= 0x4000 && a <= 0x4017, a & 0x1f, d, !wr && a == 0x4015, n->bus);
     if (!wr && a == 0x4015) v = av;
     /* the processor looks at the NMI line as the cycle ends: after the
@@ -614,6 +640,12 @@ int nes_load(nes_t *n, const uint8_t *img, long size)
     n->latch0 = n->latch1 = 1;      /* MMC2/4: FE */
     if (mapper == 65) n->r[1] = 1;  /* H3001: games count on it */
     if (mapper == 32 && n->sub == 1) n->mirror = MB;
+    if (mapper == 13) n->chr_mask = 0x3fff;
+    n->ee.out = 1; n->ee.sda = 1;   /* the EEPROM's lines at rest */
+    if (mapper == 5) {              /* as MMC5 starts: the last bank everywhere, RAM protected, ExRAM read only */
+        memset(n->m5.prg, 0xff, sizeof n->m5.prg);
+        n->m5.prg_mode = 3; n->m5.prot1 = 1; n->m5.prot2 = 2; n->m5.ex_mode = 3;
+    }
     n->cpu.rd = cpu_rd; n->cpu.wr = cpu_wr; n->cpu.ctx = n;
     /* the NES's processor, as nes_instr_test finds it on a real one */
     n->cpu.ane_const = 0xee; n->cpu.lxa_const = 0xff;
