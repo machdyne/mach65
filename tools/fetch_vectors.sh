@@ -1,10 +1,12 @@
 #!/bin/sh
-# mach65 -- fetch the single-step tests for the 8-bit core and pack
-# them for the harnesses: build/vec/nes6502/*.bin, build/vec/6502/*.bin.
+# mach65 -- fetch the single-step tests for the 8-bit core and the
+# 65816 and pack them for the harnesses: build/vec/nes6502/*.bin,
+# build/vec/6502/*.bin, build/vec/65816/*.bin.
 #
 # They are not kept in this repository (2.2 GB as JSON). The commit is
 # pinned so that a result can be repeated.
-# Sources: SST-65 (github.com/SingleStepTests/65x02, MIT licence).
+# Sources: SST-65 (github.com/SingleStepTests/65x02, MIT licence),
+# SST-816 (github.com/SingleStepTests/65816, MIT licence).
 set -e
 COMMIT=2f6980a2d95757486c7bee24355c360e40e2a224
 SRC=${VEC_SRC:-build/vec/src}
@@ -23,3 +25,18 @@ for set in nes6502 6502; do
     done
     echo "$set: $(ls build/vec/$set/*.bin | wc -l) files"
 done
+
+# the 65816: 2.7 GB as JSON, 475 MB packed
+COMMIT816=307c63f5673c8c6b861c52f71ddb89212a227480
+SRC816=${VEC816_SRC:-build/vec/src816}
+if [ ! -d "$SRC816/.git" ]; then
+    git clone --filter=blob:none --no-checkout https://github.com/SingleStepTests/65816 "$SRC816"
+fi
+git -C "$SRC816" fetch -q origin "$COMMIT816" 2>/dev/null || true
+git -C "$SRC816" checkout -q -f "$COMMIT816" -- v1
+mkdir -p build/vec/65816
+for f in "$SRC816"/v1/*.json; do
+    o=build/vec/65816/$(basename "$f" .json).bin
+    [ -s "$o" ] || python3 tools/vec816bin.py "$f" "$o"
+done
+echo "65816: $(ls build/vec/65816/*.bin | wc -l) files"

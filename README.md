@@ -23,6 +23,7 @@ Sister project of [Mach86](https://github.com/machdyne/mach86),
 |---|---|
 | **NES** | The 6502 (without decimal mode), picture unit, sound unit, DMA, and **64 cartridge kinds** (mappers 0-4 and 7, MMC5, MMC2/MMC4, Konami's VRCs, Namco's, Sunsoft's, Bandai's, Taito's, Irem's, Jaleco's, Tengen's and the common discrete boards); battery and EEPROM saves on the card. Not yet: the Famicom's expansion sound, PAL ([docs/nes.md](docs/nes.md)) |
 | **Atari 2600** | The 6507, TIA, RIOT, and the cartridge boards 2K, 4K, F8, F6, F4 (with or without the Superchip), FA, E0, E7, 3F and F0. Not yet: FE, UA, DPC, the Supercharger, PAL, paddles ([docs/a2600.md](docs/a2600.md)) |
+| **SNES** | Under way, for Mozart ML1 first: its processor, the 65816, is done and tested ([docs/m816.md](docs/m816.md)); no machine yet |
 
 Both run on **Lakritz** (SDRAM) and **Mozart with a Sechzig ML2**
 (DDR3), with a menu that loads images from a microSD card, and USB
@@ -89,7 +90,7 @@ on the card.
 ```
 make help           # every target
 make roms           # our cartridges: test, memory test, save test, Maus Run
-make vectors        # fetch the single-step tests (2.2 GB) and pack them
+make vectors        # fetch the single-step tests (4.9 GB) and pack them
 make testroms       # fetch other people's NES test programs (33 MB)
 make check          # every test that needs no board: about an hour and a half
 ```

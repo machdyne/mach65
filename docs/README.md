@@ -16,6 +16,7 @@
 |---|---|
 | [timing.md](timing.md) | What "as fast as the real machine" means here; the display locked to the machine; the PLL settings |
 | [m65.md](m65.md) | The 8-bit processor core |
+| [m816.md](m816.md) | The 16-bit processor core (the SNES's, under way) |
 | [shell.md](shell.md) | Everything that is not the machine: display, sound, main memory, the I/O processor and its firmware, the card |
 | [ddr3.md](ddr3.md) | Main memory on DDR3 (Mozart ML2) |
 | [zeitlos32-compressed.md](zeitlos32-compressed.md) | The I/O processor's core: the compressed-instruction and fetch-buffer options |

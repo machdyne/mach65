@@ -11,6 +11,8 @@ help:
 	@echo "make check-docs   documents name files that exist"
 	@echo "make check-model  the CPU model against the single-step tests (needs make vectors)"
 	@echo "make check-m65    the CPU gateware against the same, and in lockstep with the model with interrupts"
+	@echo "make check-model816  the 65816 model against its single-step tests (needs make vectors)"
+	@echo "make check-m816   the 65816 gateware against the same, and in lockstep with its model"
 	@echo "make check-testroms  other people's NES test programs on the model (needs make testroms)"
 	@echo "make check-nes    the NES in gateware against the model: our cartridge, and the shorter test programs"
 	@echo "make check-mem    the test bitstream's system running from SDRAM, against the model"
@@ -27,14 +29,14 @@ help:
 	@echo "make check-sys    the test bitstream's system: display pins against the model, and the timing"
 	@echo "make check-gate   the same system as Yosys synthesises it for the ECP5"
 	@echo "make testroms     fetch other people's NES test programs (33 MB)"
-	@echo "make vectors      fetch and pack the single-step tests (2.2 GB to fetch, 310 MB packed)"
+	@echo "make vectors      fetch and pack the single-step tests (4.9 GB to fetch, 785 MB packed)"
 	@echo "make check-maps   every mapper: a program of random writes, gateware against model, 60 frames each"
 	@echo "make check-eeprom  Bandai's serial EEPROMs, model and gateware"
 	@echo "make check-mausrun  Maus Run, our game: played by script on the model, and on the gateware"
 	@echo "make roms         our test cartridges and Maus Run (needs cc65)"
 	@echo "make -C boards nes-test BOARD=lakritz|mozart_ml2    bitstreams"
 
-check: check-docs check-model check-m65 check-testroms check-nes check-maps check-eeprom check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
+check: check-docs check-model check-m65 check-model816 check-m816 check-testroms check-nes check-maps check-eeprom check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
 	@echo "all passed"
 
 check-docs:
@@ -66,6 +68,25 @@ build/vm65_%/m65_vec: rtl/cpu/m65/m65.v rtl/cpu/m65/m65_dec.vh sim/m65_vec.cpp
 	verilator --cc --exe --build --public-flat-rw $(VFLAGS) -GDECIMAL=$* --Mdir build/vm65_$* -o m65_vec rtl/cpu/m65/m65.v sim/m65_vec.cpp >build/vm65_$*.log 2>&1 || { tail -20 build/vm65_$*.log; exit 1; }
 build/vlock_%/m65_lock: rtl/cpu/m65/m65.v rtl/cpu/m65/m65_dec.vh sim/m65_lock.cpp model/m65.c model/m65.h
 	verilator --cc --exe --build $(VFLAGS) -GDECIMAL=$* -CFLAGS "-DDEC=$*" --Mdir build/vlock_$* -o m65_lock rtl/cpu/m65/m65.v sim/m65_lock.cpp model/m65.c >build/vlock_$*.log 2>&1 || { tail -20 build/vlock_$*.log; exit 1; }
+# ---- the 65816 ----
+M816_SRC := rtl/cpu/m816/m816.v rtl/cpu/m816/m816_uc.vh
+rtl/cpu/m816/m816_uc.vh: tools/m816uc.py
+	python3 tools/m816uc.py $@
+build/vec816: sim/vec816.c model/m816.c model/m816.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -o $@ sim/vec816.c model/m816.c
+check-model816: build/vec816
+	@test -d $(VEC)/65816 || { echo "no vectors: make vectors"; exit 1; }
+	./build/vec816 $(VEC)/65816/*.bin
+build/vm816/m816_vec: $(M816_SRC) sim/m816_vec.cpp
+	verilator --cc --exe --build --public-flat-rw $(VFLAGS) -Irtl/cpu/m816 --Mdir build/vm816 -o m816_vec rtl/cpu/m816/m816.v sim/m816_vec.cpp >build/vm816.log 2>&1 || { tail -20 build/vm816.log; exit 1; }
+build/vlock816/m816_lock: $(M816_SRC) sim/m816_lock.cpp model/m816.c model/m816.h
+	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 --Mdir build/vlock816 -o m816_lock rtl/cpu/m816/m816.v sim/m816_lock.cpp model/m816.c >build/vlock816.log 2>&1 || { tail -20 build/vlock816.log; exit 1; }
+check-m816: build/vm816/m816_vec build/vlock816/m816_lock
+	@test -d $(VEC)/65816 || { echo "no vectors: make vectors"; exit 1; }
+	./build/vm816/m816_vec $(VEC)/65816/*.bin
+	./build/vlock816/m816_lock 30 600000
+
 check-m65: build/vm65_0/m65_vec build/vm65_1/m65_vec build/vlock_0/m65_lock build/vlock_1/m65_lock
 	@test -d $(VEC)/nes6502 || { echo "no vectors: make vectors"; exit 1; }
 	./build/vm65_0/m65_vec $(VEC)/nes6502/*.bin
@@ -471,4 +492,4 @@ check-pad:
 	@mkdir -p build
 	iverilog -g2012 -o build/pad_tb sim/pad_tb.v shell/rtl/sh_pad.v && vvp -n build/pad_tb
 
-.PHONY: check-eeprom check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean
+.PHONY: check-model816 check-m816 check-eeprom check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean
