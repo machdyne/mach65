@@ -16,6 +16,7 @@ help:
 	@echo "make check-testroms  other people's NES test programs on the model (needs make testroms)"
 	@echo "make check-nes    the NES in gateware against the model: our cartridge, and the shorter test programs"
 	@echo "make check-mem    the test bitstream's system running from SDRAM, against the model"
+	@echo "make check-snes   the SNES: the SDRAM controller, the gateware against the model, the test bitstream's system"
 	@echo "make check-iop    from the card to a game: the I/O processor, the menu, the loader"
 	@echo "make check-zeitlos32  the I/O processor's core with compressed instructions: expander, Zeitlos's tests"
 	@echo "make check-settings  the pads' settings: set up on the screen, kept on the card, read back, undone"
@@ -36,7 +37,7 @@ help:
 	@echo "make roms         our test cartridges and Maus Run (needs cc65)"
 	@echo "make -C boards nes-test BOARD=lakritz|mozart_ml2    bitstreams"
 
-check: check-docs check-model check-m65 check-model816 check-m816 check-testroms check-nes check-maps check-eeprom check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
+check: check-docs check-model check-m65 check-model816 check-m816 check-snes check-testroms check-nes check-maps check-eeprom check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
 	@echo "all passed"
 
 check-docs:
@@ -95,7 +96,7 @@ check-m65: build/vm65_0/m65_vec build/vm65_1/m65_vec build/vlock_0/m65_lock buil
 	./build/vlock_1/m65_lock 30 300000
 
 # ---- our ROMs ----
-roms: build/roms/mausrun.nes build/roms/mach65-test.nes build/roms/mach65-savetest.nes build/roms/mach65-memtest.nes build/roms/mach65-a2600-test.a26 build/a2600_palette.hex build/roms/nes-test-prg.hex build/nes_palette.hex
+roms: build/roms/mach65-snes-test.sfc build/roms/mach65-snes-test.hex build/roms/mausrun.nes build/roms/mach65-test.nes build/roms/mach65-savetest.nes build/roms/mach65-memtest.nes build/roms/mach65-a2600-test.a26 build/a2600_palette.hex build/roms/nes-test-prg.hex build/nes_palette.hex
 build/roms/test.chr: tools/mkchr.py roms/common/font8x8.mem
 	@mkdir -p build/roms
 	python3 tools/mkchr.py roms/common/font8x8.mem $@
@@ -115,6 +116,38 @@ build/roms/mausrun.nes: $(MAUSRUN_SRC) build/nes_palette.hex roms/common/font8x8
 	cp build/roms/mausrun/mausrun.nes $@
 build/roms/nes-test-prg.hex: build/roms/mach65-test.nes tools/nes2hex.py
 	python3 tools/nes2hex.py $< build/roms/nes-test-prg.hex build/roms/nes-test-chr.hex
+# the SNES test cartridge (32 KB, LoROM), and as hex for block RAM
+build/roms/snes-bg.bin: tools/mksnesfont.py roms/common/font8x8.mem
+	@mkdir -p build/roms
+	python3 tools/mksnesfont.py roms/common/font8x8.mem build/roms/snes-bg.bin build/roms/snes-obj.bin
+build/roms/mach65-snes-test.sfc: roms/snes/test/test.s roms/snes/test/lorom.cfg build/roms/snes-bg.bin tools/snesck.py
+	$(CA65) -o build/roms/snes-test.o --bin-include-dir build/roms roms/snes/test/test.s
+	$(LD65) -C roms/snes/test/lorom.cfg -o $@ build/roms/snes-test.o
+	python3 tools/snesck.py $@
+build/roms/mach65-snes-test.hex: build/roms/mach65-snes-test.sfc
+	python3 -c "import sys; d = open(sys.argv[1], 'rb').read(); open(sys.argv[2], 'w').write(''.join('%02x\\n' % b for b in d))" $< $@
+
+# ---- the SNES ----
+SNES_RTL := rtl/snes/snes.v rtl/snes/snes_ppu.v $(M816_SRC)
+SNES_MODEL := model/snes.c model/snes_ppu.c model/snes.h model/m816.c model/m816.h
+build/snesrun: sim/snesrun.c $(SNES_MODEL)
+	@mkdir -p build
+	$(CC) -O2 -Wall -Wextra -o $@ sim/snesrun.c model/snes.c model/snes_ppu.c model/m816.c
+build/vsdram2x/sdram2x_tb: shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp sim/sdram2x_part.h
+	verilator --cc --exe --build $(VFLAGS) --top-module sh_sdram2x --Mdir build/vsdram2x -o sdram2x_tb shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp >build/vsdram2x.log 2>&1 || { tail -20 build/vsdram2x.log; exit 1; }
+build/vsdram2x0/sdram2x_tb: shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp sim/sdram2x_part.h
+	verilator --cc --exe --build $(VFLAGS) -GCAPTURE_NEG=0 --top-module sh_sdram2x --Mdir build/vsdram2x0 -o sdram2x_tb shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp >build/vsdram2x0.log 2>&1 || { tail -20 build/vsdram2x0.log; exit 1; }
+build/vsnes/snes_tb: $(SNES_RTL) $(SNES_MODEL) sim/snes_tb.cpp
+	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 --top-module snes --Mdir build/vsnes -o snes_tb rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v sim/snes_tb.cpp model/snes.c model/snes_ppu.c model/m816.c >build/vsnes.log 2>&1 || { tail -20 build/vsnes.log; exit 1; }
+build/vsnessys/snes_sys_tb: $(SNES_RTL) $(SNES_MODEL) boards/snes_test/snes_sys.v shell/rtl/sh_sdram2x.v shell/rtl/sh_dotclk.v sim/snes_sys_tb.cpp sim/sdram2x_part.h
+	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 --top-module snes_sys --Mdir build/vsnessys -o snes_sys_tb boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v shell/rtl/sh_sdram2x.v shell/rtl/sh_dotclk.v sim/snes_sys_tb.cpp model/snes.c model/snes_ppu.c model/m816.c >build/vsnessys.log 2>&1 || { tail -20 build/vsnessys.log; exit 1; }
+# the controller alone, both capture edges; the machine against the model, 120 frames
+# with a pad held (B, up, X); the test bitstream's system with its SDRAM, 30 frames
+check-snes: roms build/snesrun build/vsdram2x/sdram2x_tb build/vsdram2x0/sdram2x_tb build/vsnes/snes_tb build/vsnessys/snes_sys_tb
+	./build/vsdram2x/sdram2x_tb 300000
+	./build/vsdram2x0/sdram2x_tb 100000
+	./build/vsnes/snes_tb -f 120 -p 8840 build/roms/mach65-snes-test.sfc
+	./build/vsnessys/snes_sys_tb -f 30 -p 8840 build/roms/mach65-snes-test.sfc
 
 # ---- the NES ----
 NES_RTL := rtl/nes/nes.v rtl/nes/nes_cart.v rtl/nes/nes_mmc5.v rtl/nes/nes_eeprom.v rtl/nes/nes_ppu.v rtl/nes/nes_apu.v rtl/cpu/m65/m65.v
@@ -492,4 +525,4 @@ check-pad:
 	@mkdir -p build
 	iverilog -g2012 -o build/pad_tb sim/pad_tb.v shell/rtl/sh_pad.v && vvp -n build/pad_tb
 
-.PHONY: check-model816 check-m816 check-eeprom check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean
+.PHONY: check-snes check-model816 check-m816 check-eeprom check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean

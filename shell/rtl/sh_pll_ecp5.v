@@ -7,6 +7,8 @@
  *
  * and the VCO at bclk * OP, which must lie between 400 and 800 MHz
  * (tools/pllfind.py finds the numbers and checks the limits).
+ * With X2 = 1 also twice the pixel clock (CLKOS2), its rising edges on
+ * the pixel clock's (OP must be even): sh_sdram2x's clock.
  * The loop filter's settings are those Mach86 and Zeitlos use on
  * these boards.
  *
@@ -17,11 +19,13 @@ module sh_pll_ecp5 #(
     parameter IDIV = 8,
     parameter FB   = 21,
     parameter OP   = 5,
-    parameter PIXEL = 1             // 0: CLKOP only (the first of two PLLs in a row)
+    parameter PIXEL = 1,            // 0: CLKOP only (the first of two PLLs in a row)
+    parameter X2 = 0
 ) (
     input  wire clkin,
     output wire bclk,
     output wire pclk,
+    output wire clk2,
     output wire locked
 );
     (* ICP_CURRENT="12" *) (* LPF_RESISTOR="8" *)
@@ -44,6 +48,10 @@ module sh_pll_ecp5 #(
         .CLKOS_DIV(OP * 5),
         .CLKOS_CPHASE(OP / 2),
         .CLKOS_FPHASE(0),
+        .CLKOS2_ENABLE(X2 ? "ENABLED" : "DISABLED"),
+        .CLKOS2_DIV(X2 ? OP * 5 / 2 : 1),
+        .CLKOS2_CPHASE(X2 ? OP / 2 : 0),
+        .CLKOS2_FPHASE(0),
         .FEEDBK_PATH("CLKOP"),
         .CLKFB_DIV(FB)
     ) pll_i (
@@ -52,6 +60,7 @@ module sh_pll_ecp5 #(
         .CLKI(clkin),
         .CLKOP(bclk),
         .CLKOS(pclk),
+        .CLKOS2(clk2),
         .CLKFB(bclk),
         .CLKINTFB(),
         .PHASESEL0(1'b0),

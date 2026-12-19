@@ -8,6 +8,9 @@
 #   make -C boards nes BOARD=mozart_ml1            Mozart with the ML1 module: SDRAM, as Lakritz
 #   make -C boards a2600 BOARD=lakritz|mozart_ml2 [V=c|b]
 #                                                  the Atari 2600: the menu, images from the card (docs/a2600.md)
+#   make -C boards snes-test BOARD=mozart_ml1 [V=a|b]
+#                                                  the SNES's first board test: our cartridge in block RAM,
+#                                                  work RAM in SDRAM (docs/snes.md); b: the SDRAM's answers taken earlier
 #   make -C boards nes-game BOARD=lakritz ROM=/path/to/game.nes [V=c]
 #                                                  a cartridge image built into block RAM (docs/getting-started.md)
 #
@@ -93,7 +96,24 @@ nes-game:
 	$(call build,nes-game,$(V),-DCART -I$(B)/game)
 	@echo "$(B)/mach65-nes-game-$(V)-$(BOARD).bit"
 
-.PHONY: nes nes-test nes-game a2600
+.PHONY: nes nes-test nes-game a2600 snes-test
+
+# The SNES test (boards/snes_test): boards with SDRAM.
+SNES_SRC := boards/snes_test/top.v boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v \
+       shell/rtl/sh_dotclk.v shell/rtl/sh_video15.v shell/rtl/sh_pll_ecp5.v shell/rtl/sh_pad_snes.v shell/rtl/sh_sdram2x.v \
+       shell/ext/mach86/m86_dvi.v shell/ext/usb_hid_host/usb_hid_host.v shell/ext/usb_hid_host/usb_hid_host_rom.v
+SPARAMS_a :=
+SPARAMS_b := -set CAPTURE_NEG 0
+snes-test:
+	@echo "$(DEFS)" | grep -q BOARD_SDRAM || { echo "the SNES test wants a board with SDRAM (mozart_ml1, lakritz)"; exit 1; }
+	cd $(ROOT) && $(MAKE) build/roms/mach65-snes-test.hex && mkdir -p $(B)
+	$(eval SV := $(if $(filter b,$(V)),b,a))
+	cd $(ROOT) && yosys -q -l $(B)/snes-test-$(SV).yosys.log -p "read_verilog $(DEFS) -Irtl/cpu/m816 $(SNES_SRC); chparam $(SPARAMS_$(SV)) top; synth_ecp5 -top top -json $(B)/snes-test-$(SV).json"
+	cd $(ROOT) && nextpnr-ecp5 $(DEVICE) --package CABGA256 --speed 6 --seed $(SEED) --lpf boards/$(BOARD).lpf \
+	    --json $(B)/snes-test-$(SV).json --textcfg $(B)/snes-test-$(SV).config --report $(B)/snes-test-$(SV).report.json \
+	    -q -l $(B)/snes-test-$(SV).pnr.log
+	cd $(ROOT) && ecppack --compress $(B)/snes-test-$(SV).config $(B)/mach65-snes-test-$(SV)-$(BOARD).bit
+	cd $(ROOT) && python3 tools/pnrsum.py $(B)/snes-test-$(SV).pnr.log
 
 # The Atari 2600, as the NES: images from the card, by the menu (docs/a2600.md).
 A26_SRC := boards/a2600/top.v boards/a2600/a2600_sys.v \
