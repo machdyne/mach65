@@ -7,8 +7,8 @@ to look, and an issue with the game's name and what it did helps most.
 
 ## What you need
 
-- **A board**: Lakritz (ECP5 25F, SDRAM) or Mozart with a Sechzig ML2
-  (ECP5 45F, DDR3) ([boards.md](boards.md)).
+- **A board**: Lakritz (ECP5 25F, SDRAM), or Mozart with a Sechzig ML1
+  (ECP5 45F, SDRAM) or ML2 (ECP5 45F, DDR3) ([boards.md](boards.md)).
 - **A monitor** on the board's DVI connector. The picture is 640 x 480
   at the machine's own frame rate, a little off the standard on purpose
   ([timing.md](timing.md)); most monitors take it.
@@ -29,6 +29,7 @@ the tools):
 ```
 make firmware
 make -C boards nes   BOARD=lakritz       # build/lakritz/mach65-nes-c-lakritz.bit
+make -C boards nes   BOARD=mozart_ml1    # build/mozart_ml1/mach65-nes-c-mozart_ml1.bit
 make -C boards nes   BOARD=mozart_ml2    # build/mozart_ml2/mach65-nes-c-mozart_ml2.bit
 make -C boards a2600 BOARD=lakritz       # build/lakritz/mach65-a2600-c-lakritz.bit
 make -C boards a2600 BOARD=mozart_ml2

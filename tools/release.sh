@@ -30,7 +30,7 @@ cd "$(dirname "$0")/.."
 
 TAG=${1:-${TAG:-$(git describe --tags --always --dirty 2>/dev/null || echo untagged)}}
 OUT=build/release
-BOARDS=${BOARDS:-"lakritz mozart_ml2"}
+BOARDS=${BOARDS:-"lakritz mozart_ml1 mozart_ml2"}
 SEEDS=${SEEDS:-"1 2 3 4 5 6 7 8"}
 # bitstreams that have run on a board, by their names without "mach65-"
 # and ".bit" (for example nes-c-mozart_ml2): MANIFEST.json says so
@@ -53,6 +53,7 @@ echo "release: mach65 $TAG into $OUT"
 builds() {
     case "$1" in
         lakritz) echo "nes-c nes-b nes-p a2600-c a2600-b nes-test-a nes-test-b nes-test-c nes-test-m nes-test-n" ;;
+        mozart_ml1) echo "nes-c nes-b a2600-c a2600-b nes-test-a nes-test-b nes-test-c nes-test-m nes-test-n" ;;
         *)       echo "nes-c nes-b a2600-c a2600-b nes-test-a nes-test-b nes-test-c" ;;
     esac
 }

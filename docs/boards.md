@@ -3,12 +3,13 @@
 | Board | FPGA, memory | |
 |---|---|---|
 | **Lakritz** | ECP5 25F, 32 MB SDRAM | NES and Atari 2600 |
+| **Mozart with Sechzig ML1** | ECP5 45F, 32 MB SDRAM | NES and Atari 2600, as Lakritz; the SNES's first board (under way) |
 | **Mozart with Sechzig ML2** | ECP5 45F, DDR3L | NES and Atari 2600 |
 
-Other Machdyne boards (Konfekt, Sergei, Mozart with ML0 or ML1) are
-not supported yet.
+Other Machdyne boards (Konfekt, Sergei, Mozart with ML0) are not
+supported yet.
 
-Pins: `boards/lakritz.lpf`, `boards/mozart_ml2.lpf` ([reuse.md](reuse.md)
+Pins: `boards/lakritz.lpf`, `boards/mozart_ml1.lpf`, `boards/mozart_ml2.lpf` ([reuse.md](reuse.md)
 says where they are from): the clock, the LED, the DDMI (DVI)
 connector, the sound pins, the USB host ports, the card, and the
 board's main memory.
@@ -52,6 +53,7 @@ and seeds.
 |---|---|---|---|
 | Lakritz | nes | about 21,300 of 24,288 (87%) | 53 of 56 |
 | Lakritz | a2600 | about 12,100 (50%) | 39 of 56 |
+| Mozart ML1 | nes | about 21,500 of 43,848 (49%) | 53 of 108 |
 | Mozart ML2 | nes | about 24,300 of 43,848 (55%; estimated) | about 57 of 108 (estimated) |
 | Mozart ML2 | a2600 | about 15,000 (34%) | 39 of 108 |
 | Lakritz | nes-test | about 7,000 (29%) | 22 |

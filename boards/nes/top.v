@@ -49,7 +49,7 @@ module top #(
     output wire SD_SCK,
     output wire SD_MOSI,
     input  wire SD_MISO,
-`ifdef BOARD_SDRAM
+`ifdef BOARD_SD_DAT
     input  wire SD_DAT1,            // the card's two other data lines: not used in SPI mode,
     input  wire SD_DAT2,            // held high by the pins' pull-ups (as Mach86 has them)
 `endif
@@ -152,7 +152,9 @@ module top #(
     assign sdram_clock = ~pclk;
     assign sdram_dq = m_dq_oe ? m_dq_o : 16'hzzzz;
     assign m_dq_i = sdram_dq;
-    wire _unused = &{1'b0, SD_DAT1, SD_DAT2};
+`endif
+`ifdef BOARD_SD_DAT
+    wire _unused_sd = &{1'b0, SD_DAT1, SD_DAT2};
 `endif
 `ifdef BOARD_SIGMADELTA
     assign AUDIO_L = s_sd;

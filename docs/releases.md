@@ -7,11 +7,11 @@ experimental.
 
 | File | What it is |
 |---|---|
-| `mach65-nes-c-lakritz.bit`, `mach65-nes-c-mozart_ml2.bit` | The NES, `c` (two PLLs for the picture) |
-| `mach65-nes-b-lakritz.bit`, `mach65-nes-b-mozart_ml2.bit` | The NES, `b` (one PLL) |
+| `mach65-nes-c-lakritz.bit`, `...-mozart_ml1.bit`, `...-mozart_ml2.bit` | The NES, `c` (two PLLs for the picture) |
+| `mach65-nes-b-lakritz.bit`, `...-mozart_ml1.bit`, `...-mozart_ml2.bit` | The NES, `b` (one PLL) |
 | `mach65-nes-p-lakritz.bit` | The NES with the SDRAM read at the other clock edge |
-| `mach65-a2600-c-...bit`, `mach65-a2600-b-...bit` | The Atari 2600, both boards |
-| `mach65-nes-test-a\|b\|c-...bit` | The test bitstreams (and `m`, `n` on Lakritz) |
+| `mach65-a2600-c-...bit`, `mach65-a2600-b-...bit` | The Atari 2600, every board |
+| `mach65-nes-test-a\|b\|c-...bit` | The test bitstreams (and `m`, `n` on the SDRAM boards) |
 | `mach65-card.zip` | The card's files: `sys/mach65/nes/MAUSRUN.NES` (our game), the empty `sys/mach65/a2600/`, and the user documents (docs/mach65 on the card) |
 | `mach65-test.nes`, `mach65-memtest.nes`, `mach65-savetest.nes`, `mach65-a2600-test.a26` | Our test cartridges ([roms.md](roms.md)) |
 | `MANIFEST.json` | The version (the tag), the commit, and for each bitstream its seed, its slowest clock against its target, whether it met timing, and whether it has run on a board |
@@ -86,7 +86,7 @@ before anyone else does.
 
 | | |
 |---|---|
-| `BOARDS="lakritz"` | Only these boards (default: `lakritz mozart_ml2`) |
+| `BOARDS="lakritz"` | Only these boards (default: `lakritz mozart_ml1 mozart_ml2`) |
 | `SEEDS="1 2 3"` | The seeds to try, in order (default 1 to 8) |
 | `TESTED="nes-c-lakritz nes-b-mozart_ml2"` | Bitstreams that have run on a board, for `MANIFEST.json` |
 | `ONLY=bits` | Only the bitstreams (GitHub's board jobs) |

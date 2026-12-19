@@ -13,6 +13,7 @@ it, and kept unchanged where possible so that fixes can move both ways.
 | The block RAM model for gate-level simulation | Mach86's tools/ecp5_bram_sim.py, commit `b06aa90` | `shell/ext/mach86/tools/ecp5_bram_sim.py` |
 | Lakritz's pins: clock, LED, DDMI | Mach86's boards/lakritz.lpf, commit `b06aa90` (from Zeitlos's lakritz_v0.lpf) | `boards/lakritz.lpf` |
 | Mozart ML2's pins: clock, LED, DDMI, the DDR3's reset | Zeitlos's boards/mozart_ml2.lpf, commit `b62a74b` | `boards/mozart_ml2.lpf` |
+| Mozart ML1's pins: clock, LED, DDMI, the DAC, the card, the USB host ports, the SDRAM | Zeitlos's boards/mozart_ml1.lpf, commit `e4a2b42` (its lines for these, unchanged) | `boards/mozart_ml1.lpf` |
 | Lakritz's pins: the USB host ports, the SDRAM, the card | Mach86's boards/lakritz.lpf, commit `b06aa90` (Zeitlos's names and pins) | `boards/lakritz.lpf` |
 | Mozart ML2's pins: the DDR3, the card | Zeitlos's boards/mozart_ml2.lpf, commit `b62a74b` | `boards/mozart_ml2.lpf` |
 | The DDR3 controller, PHY, read assembly, PHY start-up, clocks and their PLL (six files), unchanged | Zeitlos's rtl/mem/ddr3_ctrl.v, ddr3_phy_ecp5.v, ddr3_rdasm.v, ddr3_phy_init.v, ddr3_clk.v and rtl/clk/pll2.v, commit `b62a74b` | `shell/ext/zeitlos/ddr3/` |

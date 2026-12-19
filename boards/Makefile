@@ -5,6 +5,7 @@
 #   make -C boards nes BOARD=mozart_ml2 [V=c]      the same on DDR3 (docs/getting-started.md)
 #   make -C boards nes-test BOARD=lakritz          the test bitstreams (docs/getting-started.md)
 #   make -C boards nes-test BOARD=mozart_ml2
+#   make -C boards nes BOARD=mozart_ml1            Mozart with the ML1 module: SDRAM, as Lakritz
 #   make -C boards a2600 BOARD=lakritz|mozart_ml2 [V=c|b]
 #                                                  the Atari 2600: the menu, images from the card (docs/a2600.md)
 #   make -C boards nes-game BOARD=lakritz ROM=/path/to/game.nes [V=c]
@@ -20,8 +21,10 @@ B     := build/$(BOARD)
 
 DEVICE_lakritz    := --25k
 DEVICE_mozart_ml2 := --45k
-DEFS_lakritz      := -DBOARD_SIGMADELTA -DBOARD_USB -DBOARD_SDRAM
+DEVICE_mozart_ml1 := --45k
+DEFS_lakritz      := -DBOARD_SIGMADELTA -DBOARD_USB -DBOARD_SDRAM -DBOARD_SD_DAT
 DEFS_mozart_ml2   := -DBOARD_DDR3 -DBOARD_PT8211 -DBOARD_USB -DOSC48
+DEFS_mozart_ml1   := -DBOARD_SDRAM -DBOARD_PT8211 -DBOARD_USB
 DEVICE := $(DEVICE_$(BOARD))
 DEFS   := $(DEFS_$(BOARD))
 
