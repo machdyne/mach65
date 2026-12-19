@@ -1,7 +1,7 @@
 #!/bin/sh
 # mach65 -- fetch the single-step tests for the 8-bit core and the
 # 65816 and pack them for the harnesses: build/vec/nes6502/*.bin,
-# build/vec/6502/*.bin, build/vec/65816/*.bin.
+# build/vec/6502/*.bin, build/vec/65816/*.bin, build/vec/spc700/*.bin.
 #
 # They are not kept in this repository (2.2 GB as JSON). The commit is
 # pinned so that a result can be repeated.
@@ -40,3 +40,19 @@ for f in "$SRC816"/v1/*.json; do
     [ -s "$o" ] || python3 tools/vec816bin.py "$f" "$o"
 done
 echo "65816: $(ls build/vec/65816/*.bin | wc -l) files"
+
+# the SPC700 (the SNES's sound processor): 81 MB as JSON, 15 MB packed
+# Sources: SST-SPC (github.com/SingleStepTests/spc700, MIT licence).
+COMMITSPC=67d15f492b2740964abd4efd1229e0ec9c342228
+SRCSPC=${VECSPC_SRC:-build/vec/srcspc}
+if [ ! -d "$SRCSPC/.git" ]; then
+    git clone --filter=blob:none --no-checkout https://github.com/SingleStepTests/spc700 "$SRCSPC"
+fi
+git -C "$SRCSPC" fetch -q origin "$COMMITSPC" 2>/dev/null || true
+git -C "$SRCSPC" checkout -q -f "$COMMITSPC" -- v1
+mkdir -p build/vec/spc700
+for f in "$SRCSPC"/v1/*.json; do
+    o=build/vec/spc700/$(basename "$f" .json).bin
+    [ -s "$o" ] || python3 tools/vecspcbin.py "$f" "$o"
+done
+echo "spc700: $(ls build/vec/spc700/*.bin | wc -l) files"

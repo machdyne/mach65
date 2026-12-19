@@ -12,8 +12,9 @@ experimental.
 | `mach65-nes-p-lakritz.bit` | The NES with the SDRAM read at the other clock edge |
 | `mach65-a2600-c-...bit`, `mach65-a2600-b-...bit` | The Atari 2600, every board |
 | `mach65-nes-test-a\|b\|c-...bit` | The test bitstreams (and `m`, `n` on the SDRAM boards) |
-| `mach65-card.zip` | The card's files: `sys/mach65/nes/MAUSRUN.NES` (our game), the empty `sys/mach65/a2600/`, and the user documents (docs/mach65 on the card) |
-| `mach65-test.nes`, `mach65-memtest.nes`, `mach65-savetest.nes`, `mach65-a2600-test.a26` | Our test cartridges ([roms.md](roms.md)) |
+| `mach65-snes-a\|b-mozart_ml1.bit`, `mach65-snes-test-a\|b-mozart_ml1.bit` | The SNES, under way, and its test bitstreams ([snes.md](snes.md)) |
+| `mach65-card.zip` | The card's files: `sys/mach65/nes/MAUSRUN.NES` (our game), the empty `sys/mach65/a2600/` and `sys/mach65/snes/`, and the user documents (docs/mach65 on the card) |
+| `mach65-test.nes`, `mach65-memtest.nes`, `mach65-savetest.nes`, `mach65-a2600-test.a26`, `mach65-snes-test.sfc` | Our test cartridges ([roms.md](roms.md), [snes.md](snes.md)) |
 | `MANIFEST.json` | The version (the tag), the commit, and for each bitstream its seed, its slowest clock against its target, whether it met timing, and whether it has run on a board |
 | `SHA256SUMS` | The files' checksums (`sha256sum -c SHA256SUMS`) |
 

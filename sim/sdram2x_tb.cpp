@@ -1,7 +1,7 @@
 // mach65 -- sh_sdram2x against an SDRAM that keeps the data sheet's
 // times, with a machine that asks as the SNES does: a request every
 // two pixel clocks or more, reads checked at the third pixel clock
-// edge after, a refresh window every line in which it asks nothing.
+// edge after, nine refreshes asked for every line, among them.
 //
 //   sdram2x_tb [requests]
 //
@@ -29,8 +29,8 @@ int main(int argc, char **argv) {
     for (uint32_t i = 0; i < (1u << 24); i++) { shadow[2 * i] = 0x5a; shadow[2 * i + 1] = 0x5a; }
     srand(1);
     long step = 0, pc = 0, done = 0, bad = 0, wins = 0;
-    long next_at = 0, chk_at = -1, line_pc = 0; uint8_t want = 0;
-    top->rst = 1; top->clk = 0; top->clk2 = 0; top->req = 0; top->ref_go = 0; top->self_ref = 1;
+    long next_at = 0, chk_at = -1, line_pc = 0, refs_due = 0; uint8_t want = 0;
+    top->rst = 1; top->clk = 0; top->clk2 = 0; top->req = 0; top->rf = 0; top->self_ref = 1;
     top->eval();
     bool running = false;
     long hold_until = -1;
@@ -52,14 +52,16 @@ int main(int argc, char **argv) {
         if (q == 0) {
             // the machine, at its edge: registered outputs change now
             if (pc == 20) top->rst = 0;
-            top->req = 0; top->ref_go = 0;
+            top->req = 0; top->rf = 0;
             if (top->ready && !running) { running = true; top->self_ref = 0; line_pc = pc; next_at = pc + 3; }
             if (running) {
                 long lp = pc - line_pc;
                 if (lp >= 1600) { line_pc = pc; lp = 0; }
-                bool window = lp >= 640 && lp < 700;
-                if (lp == 645) { top->ref_go = 1; wins++; }
-                if (!window && pc >= next_at && !(lp >= 630 && lp < 700)) {
+                if (lp == 0) { refs_due += 9; wins++; }
+                if (pc >= next_at && refs_due && (rand() & 1)) {
+                    top->req = 1; top->rf = 1; refs_due--;
+                    next_at = pc + 2;
+                } else if (pc >= next_at) {
                     uint32_t a = (rand() & 1) ? (rand() & 0x1ffff) : ((rand() << 8 ^ rand()) & 0x1ffffff);
                     if (rand() & 1) {
                         uint8_t d = rand();

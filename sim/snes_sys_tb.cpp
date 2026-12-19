@@ -51,6 +51,7 @@ int main(int argc, char **argv)
     Vsnes_sys *top = new Vsnes_sys;
     Part<Vsnes_sys> P;
     for (int w = 0; w < 0x10000; w++) P.mem[w] = 0;      // work RAM as the model starts it
+    for (int w = 0x40000; w < 0x48000; w++) P.mem[w] = 0; // and the sound unit's
     top->pad0 = pad; top->pad1 = 0;
     top->rst_p = 1; top->rst_m = 1; top->pclk = 0; top->clk2 = 0;
     top->eval();
@@ -69,6 +70,7 @@ int main(int argc, char **argv)
             // after the pixel clock's edge: what it registered
             if (mce_now) ticks++;
             if (top->frame_start) frame++;
+            if (top->dbg_alate) { printf("frame %d: the sound unit's RAM answered late\n", frame); return 1; }
             if (top->dbg_cyc) {
                 while (evq.empty()) snes_step(&M);
                 Ev e = evq.front(); evq.pop_front();

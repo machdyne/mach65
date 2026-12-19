@@ -15,11 +15,13 @@
 #   mach65-nes-c-<board>.bit, -b-     the NES (c: two PLLs for the picture; b: one)
 #   mach65-nes-p-lakritz.bit          the NES with the SDRAM read at the other edge
 #   mach65-a2600-c-<board>.bit, -b-   the Atari 2600
+#   mach65-snes-a-mozart_ml1.bit, -b- the SNES, under way (b: the SDRAM's answers taken earlier)
+#   mach65-snes-test-a|b-mozart_ml1.bit  its test bitstreams, our test cartridge built in
 #   mach65-nes-test-a|b|c-<board>.bit the test bitstreams (and m, n on Lakritz)
 #   mach65-card.zip                   the card's files: sys/mach65/nes/MAUSRUN.NES
 #                                     (Maus Run, our game), the empty folders the
 #                                     menu reads, and docs/mach65/
-#   mach65-*.nes, mach65-*.a26        our test cartridges (docs/getting-started.md)
+#   mach65-*.nes, mach65-*.a26, mach65-*.sfc  our test cartridges (docs/getting-started.md, docs/snes.md)
 #   MANIFEST.json, NOTES.md, SHA256SUMS
 #
 # Needs: Yosys, nextpnr-ecp5, ecppack (the OSS CAD Suite), clang and ld.lld
@@ -53,7 +55,7 @@ echo "release: mach65 $TAG into $OUT"
 builds() {
     case "$1" in
         lakritz) echo "nes-c nes-b nes-p a2600-c a2600-b nes-test-a nes-test-b nes-test-c nes-test-m nes-test-n" ;;
-        mozart_ml1) echo "nes-c nes-b a2600-c a2600-b nes-test-a nes-test-b nes-test-c nes-test-m nes-test-n" ;;
+        mozart_ml1) echo "nes-c nes-b a2600-c a2600-b nes-test-a nes-test-b nes-test-c nes-test-m nes-test-n snes-a snes-b snes-test-a snes-test-b" ;;
         *)       echo "nes-c nes-b a2600-c a2600-b nes-test-a nes-test-b nes-test-c" ;;
     esac
 }
@@ -138,18 +140,18 @@ fi
 
 # Our cartridges, and the card.
 make roms > "$OUT/log/roms.log" 2>&1 || { echo "release: make roms failed ($OUT/log/roms.log)"; exit 1; }
-for f in mach65-test.nes mach65-memtest.nes mach65-savetest.nes mach65-a2600-test.a26; do
+for f in mach65-test.nes mach65-memtest.nes mach65-savetest.nes mach65-a2600-test.a26 mach65-snes-test.sfc; do
     cp "build/roms/$f" "$OUT/$f"
 done
 if [ ! -f "$OUT/mach65-card.zip" ]; then
     rm -rf "$OUT/card"
-    mkdir -p "$OUT/card/sys/mach65/nes" "$OUT/card/sys/mach65/a2600" "$OUT/card/docs/mach65"
+    mkdir -p "$OUT/card/sys/mach65/nes" "$OUT/card/sys/mach65/a2600" "$OUT/card/sys/mach65/snes" "$OUT/card/docs/mach65"
     cp build/roms/mausrun.nes "$OUT/card/sys/mach65/nes/MAUSRUN.NES"
-    cp docs/getting-started.md docs/nes.md docs/a2600.md docs/usb.md docs/test-cartridge.png \
+    cp docs/getting-started.md docs/nes.md docs/a2600.md docs/snes.md docs/usb.md docs/test-cartridge.png \
         "$OUT/card/docs/mach65/"
     cp LICENSE.md "$OUT/card/docs/mach65/LICENSE.md"
     (cd "$OUT/card" && zip -q -r -X -D ../mach65-card.zip sys docs &&
-        zip -q ../mach65-card.zip sys/ sys/mach65/ sys/mach65/nes/ sys/mach65/a2600/)
+        zip -q ../mach65-card.zip sys/ sys/mach65/ sys/mach65/nes/ sys/mach65/a2600/ sys/mach65/snes/)
     rm -rf "$OUT/card"
 fi
 
@@ -169,9 +171,9 @@ for f in sorted(os.listdir(os.path.join(out, "log"))):
 man = {"project": "mach65", "version": tag, "commit": commit, "status": "experimental",
        "date": datetime.date.today().isoformat(), "bitstreams": bits,
        "card": {"file": "mach65-card.zip",
-                "contents": "sys/mach65/nes/MAUSRUN.NES, sys/mach65/a2600/, docs/mach65/"},
+                "contents": "sys/mach65/nes/MAUSRUN.NES, sys/mach65/a2600/, sys/mach65/snes/, docs/mach65/"},
        "cartridges": ["mach65-test.nes", "mach65-memtest.nes", "mach65-savetest.nes",
-                      "mach65-a2600-test.a26"]}
+                      "mach65-a2600-test.a26", "mach65-snes-test.sfc"]}
 json.dump(man, open(os.path.join(out, "MANIFEST.json"), "w"), indent=1)
 rows = "\n".join(f"| `{v['file']}` | {v['fmax_mhz']:.1f} MHz against {v['target_mhz']:.1f} | "
                  f"{v['timing']} |" for n, v in bits.items())
@@ -195,7 +197,7 @@ No game is included except Maus Run, our own.
 """)
 EOF
 
-(cd "$OUT" && rm -f SHA256SUMS && sha256sum mach65-*.bit mach65-card.zip mach65-*.nes mach65-*.a26 \
+(cd "$OUT" && rm -f SHA256SUMS && sha256sum mach65-*.bit mach65-card.zip mach65-*.nes mach65-*.a26 mach65-*.sfc \
     MANIFEST.json > SHA256SUMS)
 echo "release: done: $OUT"
 cat "$OUT/NOTES.md"

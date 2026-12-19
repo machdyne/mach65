@@ -119,7 +119,7 @@ module top #(
         .pclk(pclk), .clk2(clk2), .rst_p(rst_p), .rst_m(rst_m), .ready(ready), .pad0(pad0), .pad1(pad1),
         .pix_we(pix_we), .pix_x(pix_x), .pix_line(pix_line), .pix(pix), .frame_start(frame_start),
         .vid_dot(vdot), .vid_line(vline),
-        .dbg_mce(), .dbg_cyc(), .dbg_addr(), .dbg_wr(), .dbg_io(), .dbg_data(),
+        .dbg_mce(), .dbg_alate(), .dbg_cyc(), .dbg_addr(), .dbg_wr(), .dbg_io(), .dbg_data(),
         .sd_cke(sdram_cke), .sd_cs_n(sdram_cs_n), .sd_ras_n(sdram_ras_n), .sd_cas_n(sdram_cas_n), .sd_we_n(sdram_we_n),
         .sd_ba(sdram_ba), .sd_a(sdram_a), .sd_dm(sdram_dm), .sd_dq_o(dq_o), .sd_dq_oe(dq_oe), .sd_dq_i(sdram_dq));
     wire [15:0] dq_o;
@@ -133,6 +133,7 @@ module top #(
     sh_video15 #(.H(800), .X0(64)) video (
         .clk(pclk), .rst(rst_m), .m_dot(vdot), .m_line(vline),
         .pix_stb(pix_we), .pix(pix), .pix_x(pix_x), .pix_y(pix_line + 8'd1),
+        .ov_show(1'b0), .ov_x(), .ov_y(), .ov_on(1'b0), .ov_hl(1'b0),
         .r(vr), .g(vg), .b(vb), .de(vde), .hsync(vhs), .vsync(vvs));
     wire [1:0] t_r, t_g, t_b, t_c;
     m86_dvi dvi (

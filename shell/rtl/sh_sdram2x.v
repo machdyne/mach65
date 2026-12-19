@@ -14,7 +14,9 @@
  * `addr`, `d`. A read's byte is on `q` from the third pixel clock edge
  * after the one that set `req`, and stays until the next read; a write
  * is done by then too. Requests must be at least two pixel clocks
- * apart, and none while a refresh may run (below).
+ * apart. A request that comes while the controller is busy (only
+ * while the machine is held: its own refresh) waits, with what it
+ * asked, and is done next.
  *
  *     pixel clock edge   e          e+1         e+2         e+3
  *     clk2 edge          e   e+.5   e+1   e+1.5 e+2   e+2.5
@@ -31,14 +33,14 @@
  * ACT (tRAS), the next ACT a clock later (tRP; tRC four). CAS latency
  * 2, bursts of one, single writes.
  *
- * Refresh: the machine says when (`ref_go`, one pixel clock): the
- * SNES's own memory refresh, 40 master clocks a line in which it reads
- * and writes nothing. Then REF `NREF` times, four clocks each: 9 a
- * line of 63.6 us is a refresh every 7.1 us, for the 7.8 the parts
- * want. While `self_ref` is high (the machine held: no windows) the
- * controller refreshes by itself every 7.6 us, and a request that
- * comes during one waits for it (a loader's writes do not mind). The
- * machine is held until `ready`.
+ * Refresh: the machine asks for each one, as a request with `rf` set
+ * (no address, no data), and keeps it two pixel clocks from the next
+ * request like any other: REF, and the next ACT four clocks later
+ * (tRFC). The SNES asks for 9 a line, in its own memory refresh: one
+ * every 7.1 us, for the 7.8 the parts want. While `self_ref` is high
+ * (the machine held) the controller refreshes by itself every 7.6 us,
+ * and a request that comes during one waits for it (a loader's writes
+ * do not mind). The machine is held until `ready`.
  *
  * The part's numbers this relies on, at 19.84 ns: tRCD, tRP <= 1 clock,
  * tRAS <= 3, tRC, tRFC <= 4, tWR <= 1 (W9825G6KH-6: 18/18/42/60/60/
@@ -50,7 +52,6 @@
  */
 `default_nettype none
 module sh_sdram2x #(
-    parameter NREF = 9,
     parameter CAPTURE_NEG = 1,
     parameter POWERUP = 10080           // clk2 clocks before the first command: 200 us
 ) (
@@ -64,7 +65,7 @@ module sh_sdram2x #(
     input  wire [24:0] addr,
     input  wire [7:0]  d,
     output reg  [7:0]  q,               // on clk2: read on clk from e+3
-    input  wire        ref_go,
+    input  wire        rf,              // with req: a refresh
     input  wire        self_ref,        // on clk
     // the part, on clk2
     output reg         sd_cke,
@@ -85,8 +86,6 @@ module sh_sdram2x #(
     // ignored: the edge after a request is the one where it ends)
     reg        req_d;
     wire       start = req && !req_d;
-    reg        refgo_d;
-    wire       refstart = ref_go && !refgo_d;
     reg        rst2a, rst2;
     reg        pend, sr1, sr2;
 
@@ -95,7 +94,10 @@ module sh_sdram2x #(
     reg  [3:0]  st;
     reg  [13:0] cnt;                    // the power-on wait, and each step's clocks
     reg  [3:0]  init_step;
-    reg  [3:0]  refs_left;
+    reg         rf_l, p_we;             // a request that waits: what it was
+    reg  [24:0] p_addr;
+    reg  [7:0]  p_d;
+    wire [24:0] a_use = start ? addr : p_addr;
     reg  [11:0] own_ref;                // clocks since the last refresh, when the machine gives none
     reg         lo;                     // the byte asked for is the even one
     reg  [7:0]  wd;
@@ -121,8 +123,7 @@ module sh_sdram2x #(
         rst2a <= rst; rst2 <= rst2a;
         req_d <= req;
         sr1 <= self_ref; sr2 <= sr1;
-        if (start && st != S_IDLE) pend <= 1'b1;
-        refgo_d <= ref_go;
+        if (start && st != S_IDLE) begin pend <= 1'b1; rf_l <= rf; p_addr <= addr; p_we <= we; p_d <= d; end
         cmd(C_NOP);
         sd_dq_oe <= 1'b0;
         cap <= 1'b0;
@@ -149,17 +150,21 @@ module sh_sdram2x #(
                 end
             end
             S_IDLE: begin
-                if (start || pend) begin
+                if ((start && rf) || (pend && rf_l)) begin
+                    // a refresh asked for: done in the clock an access would take
+                    pend <= 1'b0;
+                    cmd(C_REF); own_ref <= 12'd0;
+                    cnt <= 14'd2; st <= S_REF;
+                end else if (start || pend) begin
                     pend <= 1'b0;
                     // ACT now; the byte's word: bank, row, column
                     cmd(C_ACT);
-                    sd_ba <= addr[24:23]; sd_a <= addr[22:10];
-                    col <= addr[9:1]; lo <= !addr[0]; wd <= d;
-                    st <= we ? S_WR1 : S_RD1;
-                end else if (refstart || (sr2 && own_ref >= 12'd380)) begin
+                    sd_ba <= a_use[24:23]; sd_a <= a_use[22:10];
+                    col <= a_use[9:1]; lo <= !a_use[0]; wd <= start ? d : p_d;
+                    st <= (start ? we : p_we) ? S_WR1 : S_RD1;
+                end else if (sr2 && own_ref >= 12'd380) begin
                     cmd(C_REF); own_ref <= 12'd0;
-                    refs_left <= refstart ? NREF[3:0] - 4'd1 : 4'd0;
-                    cnt <= 14'd3; st <= S_REF;
+                    cnt <= 14'd2; st <= S_REF;
                 end
             end
             S_RD1: begin
@@ -182,8 +187,8 @@ module sh_sdram2x #(
             S_WR2: st <= S_WR3;
             S_WR3: begin cmd(C_PRE); sd_a[10] <= 1'b0; sd_dm <= 2'b00; st <= S_IDLE; end
             S_REF: begin
+                // REF, then three clocks: the next command four after it (tRFC)
                 if (cnt != 14'd0) cnt <= cnt - 14'd1;
-                else if (refs_left != 4'd0) begin cmd(C_REF); refs_left <= refs_left - 4'd1; cnt <= 14'd3; end
                 else st <= S_IDLE;
             end
             default: st <= S_IDLE;

@@ -7,7 +7,8 @@
  * clocks each) a line late from a two-line buffer, 256 dots of two
  * pixel clocks from X0; 240 lines of picture, 5 of front porch, 1 of
  * sync. A line the machine has not drawn into since it began (the
- * SNES's lines after its 224 or 239) is black.
+ * SNES's lines after its 224 or 239) is black. Text over the picture
+ * (sh_text.v), as sh_video has it.
  *
  * Sources: VESA-DMT, DVI-1.0 (as sh_video.v); docs/timing.md.
  */
@@ -24,6 +25,12 @@ module sh_video15 #(
     input  wire [14:0] pix,
     input  wire [7:0]  pix_x,
     input  wire [7:0]  pix_y,
+    // text over the picture: the pixel shown two clocks from now, and what the text has there
+    input  wire        ov_show,
+    output wire [9:0]  ov_x,
+    output wire [8:0]  ov_y,
+    input  wire        ov_on,
+    input  wire        ov_hl,
     output reg  [7:0]  r,
     output reg  [7:0]  g,
     output reg  [7:0]  b,
@@ -46,6 +53,9 @@ module sh_video15 #(
     wire        hact = (hx < 12'd640);
     wire        win  = (hx >= X0 && hx < X0 + 512);
     wire [11:0] wx   = hx - X0;
+    wire [8:0]  mlv  = ml - 9'd1;
+    assign ov_x = hx[9:0];
+    assign ov_y = {mlv[7:0], half};
     reg de1, hs1, vs1, win1, de2, hs2, vs2, win2;
     always @(posedge clk) begin
         if (pix_stb) begin lb[{pix_y[0], pix_x}] <= pix; drawn[pix_y[0]] <= 1'b1; end
@@ -62,7 +72,8 @@ module sh_video15 #(
         vs1 <= !(ml == 9'd246);
         de2 <= de1; win2 <= win1; hs2 <= hs1; vs2 <= vs1;
         de <= de2; hsync <= hs2; vsync <= vs2;
-        if (de2 && win2) begin
+        if (ov_show) {r, g, b} <= !de2 ? 24'd0 : (ov_on ^ ov_hl) ? 24'hf0f0f0 : 24'h101040;
+        else if (de2 && win2) begin
             r <= {c[4:0], c[4:2]};
             g <= {c[9:5], c[9:7]};
             b <= {c[14:10], c[14:12]};

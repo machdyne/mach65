@@ -7,7 +7,10 @@
 ;     frame (one a frame: the V-timer at line 120)
 ;   - the results of checks run once at the start: the multiplier and
 ;     the divider, all 128 KB of work RAM, the work RAM port, 16-bit
-;     decimal arithmetic, VRAM written and read back by DMA
+;     decimal arithmetic, VRAM written and read back by DMA, and the
+;     sound processor: a program loaded into it by the boot protocol,
+;     its multiplier, divider and ports
+;   - that program's count of its timer 0 (1 kHz), as it reports it
 ;   - a band of stripes waving sideways, a line at a time (HDMA on
 ;     BG2's horizontal scroll)
 ;   - four sprites bouncing, one of them 16x16 (OAM by DMA, sprites)
@@ -393,7 +396,111 @@ checks: ; the multiplier: 90 x 195 = 17550
         cpx #64
         bne :-
         inc results + 5
-:       rts
+:       jsr apucheck
+        rts
+
+; The sound processor: wait for its boot program to say AAh BBh, load
+; spcprog at 0200h by the boot protocol, run it, and check what it
+; answers: 12 x 13 = 9Ch, 1234h / 56h = 36h, 10h left. Then tell it to
+; go on (A5h): it counts its timer 0 into ports 2-3. Each wait gives
+; up after 65536 tries.
+apucheck:
+        sep #$20
+        .a8
+        ldx #0
+:       dex
+        beq @fail
+        lda $2140
+        cmp #$AA
+        bne :-
+        lda $2141
+        cmp #$BB
+        bne :-
+        ldx #$0200
+        stx $2142
+        lda #1
+        sta $2141               ; a block follows
+        lda #$CC
+        sta $2140
+        jsr @echo
+        bne @fail
+        ldy #0
+@byte:  lda spcprog,y
+        sta $2141
+        tya
+        sta $2140
+        jsr @echo
+        bne @fail
+        iny
+        cpy #spcprog_end - spcprog
+        bne @byte
+        ldx #$0200
+        stx $2142
+        stz $2141               ; run
+        tya
+        inc a                   ; the last index plus two
+        sta $2140
+        jsr @echo
+        bne @fail
+        ldx #0
+:       dex
+        beq @fail
+        lda $2140
+        cmp #$5A
+        bne :-
+        lda $2141
+        cmp #$9C
+        bne @fail
+        lda $2142
+        cmp #$36
+        bne @fail
+        lda $2143
+        cmp #$10
+        bne @fail
+        inc results + 6
+@fail:  lda #$A5
+        sta $2140
+        rts
+; wait for port 0 to read back A; Z set if it did
+@echo:  ldx #0
+:       dex
+        beq :+
+        cmp $2140
+        bne :-
+        rts
+:       lda #1                  ; Z clear: it never did
+        rts
+
+; the program for the sound processor, at 0200h (its own instructions)
+spcprog:
+        .byte $8D, $0C          ; MOV Y,#12
+        .byte $E8, $0D          ; MOV A,#13
+        .byte $CF               ; MUL YA
+        .byte $C4, $F5          ; MOV F5h,A: port 1
+        .byte $8D, $12          ; MOV Y,#12h
+        .byte $E8, $34          ; MOV A,#34h
+        .byte $CD, $56          ; MOV X,#56h
+        .byte $9E               ; DIV YA,X
+        .byte $C4, $F6          ; MOV F6h,A: port 2
+        .byte $CB, $F7          ; MOV F7h,Y: port 3
+        .byte $8F, $08, $FA     ; MOV FAh,#8: timer 0 every 8 x 125 us
+        .byte $8F, $81, $F1     ; MOV F1h,#81h: timer 0 on, the boot program still there
+        .byte $8F, $00, $10     ; MOV 10h,#0: the count
+        .byte $8F, $00, $11     ; MOV 11h,#0
+        .byte $8F, $5A, $F4     ; MOV F4h,#5Ah: done
+        .byte $78, $A5, $F4     ; wait: CMP F4h,#A5h
+        .byte $D0, $FB          ; BNE wait
+        .byte $E4, $FD          ; loop: MOV A,FDh: timer 0's count, cleared by the read
+        .byte $60               ; CLRC
+        .byte $84, $10          ; ADC A,10h
+        .byte $C4, $10          ; MOV 10h,A
+        .byte $E8, $00          ; MOV A,#0
+        .byte $84, $11          ; ADC A,11h
+        .byte $C4, $11          ; MOV 11h,A
+        .byte $FA, $10, $F6     ; MOV F6h,10h
+        .byte $FA, $11, $F7     ; MOV F7h,11h
+        .byte $2F, $EB          ; BRA loop
+spcprog_end:
 
 ; every word of 7E:2000-7FFF:FFFF its own address (and bank), then checked
 wramtest:
@@ -593,8 +700,17 @@ draw:   ldx #.loword(t_title)
         jsr print
         plx
         inx
-        cpx #6
+        cpx #7
         bne @chk
+        ; the sound processor's timer count
+        ldx #.loword(t_stim)
+        ldy #13 * 32 + 2
+        jsr print
+        lda $2143
+        ldy #13 * 32 + 15
+        jsr hex
+        lda $2142
+        jsr hex
         ; the pads
         ldx #.loword(t_pad1)
         ldy #14 * 32 + 2
@@ -764,7 +880,9 @@ t_wram:    .byte "WORK RAM", 0
 t_port:    .byte "RAM PORT", 0
 t_dec:     .byte "DECIMAL", 0
 t_vram:    .byte "VRAM DMA", 0
-checknames: .word t_mul, t_div, t_wram, t_port, t_dec, t_vram
+t_snd:     .byte "SOUND CPU", 0
+t_stim:    .byte "SOUND TIMER", 0
+checknames: .word t_mul, t_div, t_wram, t_port, t_dec, t_vram, t_snd
 hexdigits: .byte "0123456789ABCDEF"
 btnletters: .byte "BYsSUDLRAXLR"
 sprinit:   .word 40, 120, 200, 80          ; x

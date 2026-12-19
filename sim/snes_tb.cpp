@@ -30,6 +30,9 @@ static std::deque<Ev> evq;
 static std::deque<Line> lnq;
 static void hook_bus(void *, uint32_t a, int wr, int io, uint8_t v) { evq.push_back({ M.clk, a, wr, io, v }); }
 static void hook_line(void *, int line, const uint16_t *px) { Line l; l.line = line; memcpy(l.px, px, sizeof l.px); lnq.push_back(l); }
+struct AEv { uint64_t clk; uint16_t a; int kind; uint8_t v; };
+static std::deque<AEv> apq;
+static void hook_apu(void *, uint16_t a, int kind, uint8_t v) { apq.push_back({ M.clk, a, kind, v }); }
 
 static uint8_t *mem;
 
@@ -54,6 +57,7 @@ int main(int argc, char **argv)
     if (!snes_load(&M, img, sz)) { fprintf(stderr, "%s: not an image the model knows\n", img_path); return 1; }
     M.pads[0] = pad;
     M.hook_bus = hook_bus; M.hook_line = hook_line;
+    M.apu.hook = hook_apu;
     snes_reset(&M);
 
     // main memory: work RAM 0, SRAM 40000h, ROM 1000000h
@@ -69,7 +73,8 @@ int main(int argc, char **argv)
     top->rst = 0; top->eval();
 
     uint64_t ticks = 0, cycles = 0, clocks = 0, lines_ok = 0;
-    uint64_t last_req = 0, ref_at = ~0ull, due = ~0ull, refs = 0, memerr = 0; uint8_t due_v = 0;
+    uint64_t dq[4] = { ~0ull, ~0ull, ~0ull, ~0ull }; uint8_t dv[4]; unsigned dn = 0;
+    uint64_t last_req = 0, refs = 0, memerr = 0, acycles = 0; int alate = 0;
     int acc = 0, frame = 0;
     static uint16_t gl[256], last[239][256];
     while (frame < frames) {
@@ -80,24 +85,35 @@ int main(int argc, char **argv)
         top->mce = mce;
         // main memory as sh_sdram2x: a request seen now (set at the edge
         // that began this clock) has its byte on mem_q in the clock
-        // TB_MEMLAT-1 after this one, and rubbish before; requests two
-        // clocks apart at least, and none in the 19 after a refresh window begins
-        if (top->mem_ref) { refs++; ref_at = clocks; }
+        // TB_MEMLAT-1 after this one, and rubbish before; requests,
+        // refreshes among them, two clocks apart at least
         if (top->mem_req) {
             uint32_t a = top->mem_addr & 0x1ffffff;
             if (clocks - last_req < 2 && memerr++ < 10) printf("memory: requests %llu clocks apart, clock %llu\n", (unsigned long long)(clocks - last_req), (unsigned long long)clocks);
-            if (ref_at != ~0ull && clocks - ref_at < 19 && memerr++ < 10) printf("memory: a request in the refresh, clock %llu\n", (unsigned long long)clocks);
             last_req = clocks;
-            if (top->mem_we) mem[a] = top->mem_d;
-            else { due = clocks + TB_MEMLAT - 1; due_v = mem[a]; }
+            if (top->mem_rf) refs++;
+            else if (top->mem_we) mem[a] = top->mem_d;
+            else { dq[dn & 3] = clocks + TB_MEMLAT - 1; dv[dn & 3] = mem[a]; dn++; }
         }
-        if (clocks == due) top->mem_q = due_v;
-        else if (TB_MEMLAT > 1 && clocks == last_req + 1) top->mem_q = 0xa5 ^ (uint8_t)clocks;
+        if (TB_MEMLAT > 1 && clocks == last_req + 1) top->mem_q = 0xa5 ^ (uint8_t)clocks;
+        for (int k = 0; k < 4; k++) if (dq[k] == clocks) top->mem_q = dv[k];
         top->eval();
         top->clk = 1; top->eval(); top->clk = 0; top->eval();
         clocks++;
         if (mce) ticks++;
         if (top->frame_start) frame++;
+        if (top->dbg_alate && !alate) { alate = 1; printf("frame %d: the sound unit's RAM answered late\n", frame); }
+        if (top->dbg_acyc) {
+            while (apq.empty()) snes_step(&M);
+            AEv e = apq.front(); apq.pop_front();
+            if (e.clk != ticks || e.a != top->dbg_aaddr || e.kind != top->dbg_akind || e.v != top->dbg_adata) {
+                printf("sound cycle %llu (frame %d): gateware at clock %llu: %04x %d %02x; model at clock %llu: %04x %d %02x\n",
+                       (unsigned long long)acycles, frame, (unsigned long long)ticks, top->dbg_aaddr, top->dbg_akind, top->dbg_adata,
+                       (unsigned long long)e.clk, e.a, e.kind, e.v);
+                return 1;
+            }
+            acycles++;
+        }
         if (top->dbg_cyc) {
             while (evq.empty()) snes_step(&M);
             Ev e = evq.front(); evq.pop_front();
@@ -137,8 +153,9 @@ int main(int argc, char **argv)
     }
     printf("snes_tb %s: %d frames, %llu processor cycles, %llu lines, %llu master clocks: the same\n", img_path, frames,
            (unsigned long long)cycles, (unsigned long long)lines_ok, (unsigned long long)ticks);
-    printf("  main memory: latency %d, %llu refresh windows, %llu broken rules\n", TB_MEMLAT, (unsigned long long)refs, (unsigned long long)memerr);
-    if (memerr) return 1;
+    printf("  sound processor: %llu cycles the same\n", (unsigned long long)acycles);
+    printf("  main memory: latency %d, %llu refreshes, %llu broken rules\n", TB_MEMLAT, (unsigned long long)refs, (unsigned long long)memerr);
+    if (memerr || alate) return 1;
     if (out) {
         f = fopen(out, "wb");
         fprintf(f, "P6\n256 224\n255\n");

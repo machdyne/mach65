@@ -5,8 +5,9 @@
  * machine on.
  *
  * The card: FAT, images in \SYS\MACH65\NES, *.NES (or, built with
- * MACHINE_A2600, in \SYS\MACH65\A2600, *.A26 and *.BIN); shown by
- * their long names where they have them.
+ * MACHINE_A2600, in \SYS\MACH65\A2600, *.A26 and *.BIN; with
+ * MACHINE_SNES, in \SYS\MACH65\SNES, *.SFC and *.SMC); shown by their
+ * long names where they have them.
  *
  * Keys (a pad, or a keyboard: shell/rtl/sh_pad.v): up and down, left
  * and right for a page; A or Start runs; Select reads the card again.
@@ -14,8 +15,8 @@
  * here. Left alone after power-on, the first image starts by itself.
  *
  * Sources: NESDEV-INES (the header); A26-FACTS cartridge.md 9 (a 2600
- * image's board, from its size and its filler); machboot's sd.c and
- * fat.c do the card.
+ * image's board, from its size and its filler); SNESDEV (the SNES
+ * cartridge header); machboot's sd.c and fat.c do the card.
  */
 #include "hw.h"
 #include "sd.h"
@@ -40,6 +41,11 @@
 #define M_DIR    "\\SYS\\MACH65\\A2600"
 #define M_NOFILE "No .A26 or .BIN files in \\SYS\\MACH65\\A2600."
 #define M_NODIR  "No \\SYS\\MACH65\\A2600 on the card."
+#elif defined(MACHINE_SNES)
+#define M_TITLE  "mach65 SNES"
+#define M_DIR    "\\SYS\\MACH65\\SNES"
+#define M_NOFILE "No .SFC or .SMC files in \\SYS\\MACH65\\SNES."
+#define M_NODIR  "No \\SYS\\MACH65\\SNES on the card."
 #else
 #define M_TITLE  "mach65 NES"
 #define M_DIR    "\\SYS\\MACH65\\NES"
@@ -114,6 +120,8 @@ static int has_ext_nes(const char *n)
 	size_t l = strlen(n);
 #ifdef MACHINE_A2600
 	return (l > 4 && (!strcmp_ci(n + l - 4, ".A26") || !strcmp_ci(n + l - 4, ".BIN"))) ? 4 : 0;
+#elif defined(MACHINE_SNES)
+	return (l > 4 && (!strcmp_ci(n + l - 4, ".SFC") || !strcmp_ci(n + l - 4, ".SMC"))) ? 4 : 0;
 #else
 	return (l > 4 && !strcmp_ci(n + l - 4, ".NES")) ? 4 : 0;
 #endif
@@ -329,6 +337,71 @@ static const char *load(const fat_entry_t *e, int tag)
 	cart = (uint32_t)(scheme & 7) | (uint32_t)(scheme & 8) << 4 | (sc ? 8u : 0u) | l2 << 8;
 	cart |= (settings_console() & 7) << 4;		/* the console's switches, as set on the Controllers screen */
 	battery = 0;
+	io_wr(IO_CART, cart);
+	return 0;
+}
+#elif defined(MACHINE_SNES)
+/* An SNES image: its ROM to 1000000h (after a copier's 512-byte header,
+   if it has one), its cartridge RAM at 40000h cleared, and the header
+   that scores best of the two places it can be (LoROM 7FC0h, HiROM
+   FFC0h) chosen, as model/snes.c chooses it. CART: bit 0 HiROM, 4-2
+   the RAM's size (1 KB << n, 0 none), 31-8 the ROM's size / 256. No
+   saves yet: the RAM starts empty each time. */
+static uint8_t hdr[2][64];
+static int header_score(const uint8_t *h, int hi)
+{
+	int score = 0, map = h[0x15];
+	unsigned ck = h[0x1e] | h[0x1f] << 8, cm = h[0x1c] | h[0x1d] << 8;
+	if ((ck ^ cm) == 0xffff) score += 4;
+	if (hi && (map & 0x0f) == 1) score += 2;
+	if (!hi && (map & 0x0f) == 0) score += 2;
+	if ((map & 0xe0) == 0x20) score += 1;
+	if (h[0x17] >= 7 && h[0x17] <= 13) score += 1;
+	if ((h[0x3c] | h[0x3d] << 8) >= 0x8000) score += 2;
+	return score;
+}
+static const char *load(const fat_entry_t *e, int tag)
+{
+	(void)tag;
+	static char why[TEXT_COLS];
+	fat_file_t f;
+	uint32_t skip = (e->size & 0x3ff) == 0x200 ? 0x200 : 0, size = e->size - skip, done = 0, cart, ram;
+	int lo, hi, hirom;
+	if (size < 0x8000 || size > 0x800000)
+		return "Not an SNES image this machine takes.";
+	memset(hdr, 0, sizeof hdr);
+	fat_open(vol, e, &f);
+	if (skip && fat_read(&f, buf, 512) != 512)
+		return "The card stopped answering.";
+	io_wr(IO_LADDR, 0x1000000u);
+	while (done < size) {
+		uint32_t n = size - done > 512 ? 512 : size - done;
+		if (fat_read(&f, buf, n) != (int)n)
+			return "The card stopped answering.";
+		for (uint32_t i = 0; i < n; i++) {
+			uint32_t a = done + i;
+			if (a >= 0x7fc0 && a < 0x8000) hdr[0][a - 0x7fc0] = buf[i];
+			if (a >= 0xffc0 && a < 0x10000) hdr[1][a - 0xffc0] = buf[i];
+			io_wr(IO_LDATA, buf[i]);
+		}
+		pads_step();
+		done += n;
+		if (!(done & 0xffff)) {
+			mb_snprintf(why, sizeof why, "Loading: %u of %u KB", (unsigned)(done >> 10), (unsigned)(size >> 10));
+			status(why);
+		}
+	}
+	lo = header_score(hdr[0], 0);
+	hi = size >= 0x10000 ? header_score(hdr[1], 1) : -100;
+	hirom = hi > lo;
+	ram = hdr[hirom][0x18];
+	if (ram > 7)
+		ram = 0;
+	io_wr(IO_LADDR, 0x40000u);
+	for (uint32_t i = 0; ram && i < (0x400u << ram); i++)
+		io_wr(IO_LDATA, 0);
+	battery = 0;
+	cart = (uint32_t)hirom | ram << 2 | (size >> 8) << 8;
 	io_wr(IO_CART, cart);
 	return 0;
 }

@@ -29,13 +29,15 @@
  * remaining three: with MEMLAT 3, the processor takes `mem_q` as it
  * comes. Requests are at least two clocks apart (sh_sdram2x wants
  * that): writes and DMA's and HDMA's reads wait for a free clock, and
- * for one in which the processor cannot ask in the next. None go out
- * in the memory refresh's window either, which starts with `mem_ref`
- * (one clock, four master clocks into the refresh): the SDRAM's own
- * refreshes go there.
+ * for one in which the processor cannot ask in the next. After them
+ * the sound unit's RAM (it has the rest of its cycle to wait), then
+ * the SDRAM's refreshes: nine asked for from each line's memory
+ * refresh on (`mem_rf` with `mem_req`), which go out while the
+ * processor waits there.
  *
  *   0000000h-001FFFFh  work RAM
  *   0040000h-005FFFFh  the cartridge's SRAM
+ *   0080000h-008FFFFh  the sound unit's RAM
  *   1000000h-          the cartridge's ROM
  *
  * The picture unit's registers are read and written in the clock of
@@ -72,7 +74,7 @@ module snes #(
     output reg  [24:0] mem_addr,
     output reg  [7:0]  mem_d,
     input  wire [7:0]  mem_q,
-    output reg         mem_ref,         // the refresh window has begun
+    output reg         mem_rf,          // with mem_req: a refresh of the SDRAM
     // the picture: a line's dots as they are made
     output wire        pix_we,
     output wire [7:0]  pix_x,
@@ -88,7 +90,13 @@ module snes #(
     output reg         dbg_io,
     output reg  [7:0]  dbg_data,
     output reg  [8:0]  dbg_v,
-    output reg  [10:0] dbg_h
+    output reg  [10:0] dbg_h,
+    // for the bench: the sound processor's cycles, at their ends
+    output wire        dbg_acyc,
+    output wire [15:0] dbg_aaddr,
+    output wire [1:0]  dbg_akind,
+    output wire [7:0]  dbg_adata,
+    output wire        dbg_alate
 );
     integer i;
 
@@ -121,7 +129,14 @@ module snes #(
 
     // ---------------------------------------------------------------
     // the processor
-    wire [23:0] ca;
+    // The address as the core makes it (ca_live), and the same a clock
+    // later (ca): it has settled two clocks after `ce`, the cycle's read
+    // is asked for from ca_live at its third master clock, and
+    // everything at the cycle's end uses ca, which is then the same
+    // and keeps the core's adders out of that path.
+    wire [23:0] ca_live;
+    reg  [23:0] ca;
+    always @(posedge clk) ca <= ca_live;
     wire        crw, cvda, cvpa, csync;
     wire [7:0]  cdout;
     reg         cpu_ce;
@@ -129,7 +144,7 @@ module snes #(
     reg         nmi_line, irq_line;
     m816 cpu (
         .clk(clk), .ce(cpu_ce), .rst(rst), .res(1'b0), .nmi(nmi_line), .irq(irq_line),
-        .addr(ca), .rw(crw), .dout(cdout), .din(cpu_din),
+        .addr(ca_live), .rw(crw), .dout(cdout), .din(cpu_din),
         .vda(cvda), .vpa(cvpa), .vpb(), .mlb(), .e_out(), .sync(csync), .waiting()
     );
     wire cio = !cvda && !cvpa;
@@ -251,13 +266,28 @@ module snes #(
         .setini(setini),
         .pix_we(pix_we), .pix_x(pix_x), .pix_line(pix_line), .pix(pix)
     );
+    // the sound unit: its ports written in the clock of the access, its
+    // RAM in main memory (below)
+    wire [31:0] apu_q;
+    wire        a_mreq, a_mwe, a_mack;
+    wire [24:0] a_maddr;
+    wire [7:0]  a_md;
+    reg         a_busy, a_wack;
+    reg  [MEMLAT:0] who_a;
+    assign a_mack = a_wack || who_a[MEMLAT-1];
+    apu apu (
+        .clk(clk), .rst(rst), .mce(mce),
+        .cwr(b_wr && b_wa[7:6] == 2'b01), .cwa(b_wa[1:0]), .cwd(b_wd), .cout(apu_q),
+        .mreq(a_mreq), .mwe(a_mwe), .maddr(a_maddr), .md(a_md), .mack(a_mack), .mq(mem_q),
+        .late(dbg_alate),
+        .dbg_cyc(dbg_acyc), .dbg_addr(dbg_aaddr), .dbg_kind(dbg_akind), .dbg_data(dbg_adata));
     // a B-bus read: what it gives (WMDATA: from main memory)
     function [7:0] b_val;
         input [7:0] r;
         input [7:0] pq, mq, md;
         begin
             if (r < 8'h40) b_val = pq;
-            else if (r < 8'h80) b_val = (r[1:0] == 2'd0) ? 8'haa : (r[1:0] == 2'd1) ? 8'hbb : 8'h00;
+            else if (r < 8'h80) b_val = apu_q[{r[1:0], 3'b000} +: 8];
             else if (r == 8'h80) b_val = mq;
             else b_val = md;
         end
@@ -458,6 +488,8 @@ module snes #(
     wire [2:0]  ct = cdec[27:25];
     wire [7:0]  cb = ca[7:0];
     wire        c_wm = ct == T_B && cb == 8'h80;
+    wire [27:0] cdec_live = decode(ca_live);
+    wire        c_wm_live = cdec_live[27:25] == T_B && ca_live[7:0] == 8'h80;
     // the engine's byte: HDMA's while it is busy, else DMA's
     wire        e_h = hdma_busy;
     wire [2:0]  e_ch = e_h ? hch : dch;
@@ -493,11 +525,11 @@ module snes #(
 
     // The processor asks for its read at once, in the clock it may:
     // nothing else may go out in that clock or the one before.
-    wire        c_rdreq = cpu_count && cyc_el == 4'd2 && !cio && crw && (ct == T_MEM || c_wm);
+    wire        c_rdreq = cpu_count && cyc_el == 4'd2 && !cio && crw && (cdec_live[27:25] == T_MEM || c_wm_live);
     wire        cpu_may_n = !stall_n && dst_n == D_IDLE && !(cyc_hold && !dma_done) && dst == D_IDLE;
     wire        cpu_near = cpu_may_n && (cyc_el == 4'd2 || cyc_el_n == 4'd2);
-    wire        ref_quiet = ref_busy && ref_cnt <= 6'd37;
-    wire        arb_ok = !mem_req && !c_rdreq && !cpu_near && !ref_quiet;
+    wire        arb_ok = !mem_req && !c_rdreq && !cpu_near;
+    reg  [3:0]  rf_left;                // refreshes still to ask for this line
     wire        cpu_live = who_c[MEMLAT-1];
     wire [7:0]  cpu_mv = cpu_live ? mem_q : cpu_mq;
 
@@ -618,7 +650,9 @@ module snes #(
         cpu_ce <= 1'b0;
         dbg_cyc <= 1'b0;
         mem_req <= 1'b0;
-        mem_ref <= 1'b0;
+        mem_rf <= 1'b0;
+        a_wack <= 1'b0;
+        who_a <= {who_a[MEMLAT-1:0], 1'b0};
         who_c <= {who_c[MEMLAT-1:0], 1'b0};
         who_e <= {who_e[MEMLAT-1:0], 1'b0};
         if (who_c[MEMLAT-1]) cpu_mq <= mem_q;
@@ -635,6 +669,7 @@ module snes #(
             dst <= D_IDLE; dcnt <= 4'd0; dch <= 3'd0; dk <= 2'd0;
             cyc_el <= 4'd0; cyc_hold <= 1'b0;
             nmi_line <= 1'b0; irq_line <= 1'b0; hdone <= 8'hff; hdo <= 8'd0;
+            rf_left <= 4'd0; a_busy <= 1'b0; who_a <= 0;
             rq_w <= 1'b0; rq_e <= 1'b0; who_c <= 0; hq_pend <= 1'b0; dq_pend <= 1'b0; who_e <= 0;
             for (i = 0; i < 8; i = i + 1) begin
                 dmap[i] <= 8'hff; bbad[i] <= 8'hff; a1t[i] <= 16'hffff; a1b[i] <= 8'hff; das[i] <= 16'hffff;
@@ -643,13 +678,19 @@ module snes #(
         end else begin
             // ---- main memory: the processor's read at once; else writes first ----
             if (c_rdreq) begin
-                mem_req <= 1'b1; mem_we <= 1'b0; mem_addr <= c_wm ? {8'd0, wmadd} : cdec[24:0]; who_c[0] <= 1'b1;
+                mem_req <= 1'b1; mem_we <= 1'b0; mem_addr <= c_wm_live ? {8'd0, wmadd} : cdec_live[24:0]; who_c[0] <= 1'b1;
             end else if (arb_ok && rq_w) begin
                 mem_req <= 1'b1; mem_we <= 1'b1; mem_addr <= rq_wa; mem_d <= rq_wd; rq_w <= 1'b0;
             end else if (arb_ok && rq_e) begin
                 mem_req <= 1'b1; mem_we <= 1'b0; mem_addr <= rq_ea; rq_e <= 1'b0; who_e[0] <= 1'b1;
+            end else if (arb_ok && a_mreq && !a_busy) begin
+                mem_req <= 1'b1; mem_we <= a_mwe; mem_addr <= a_maddr; mem_d <= a_md; a_busy <= 1'b1;
+                if (a_mwe) a_wack <= 1'b1; else who_a[0] <= 1'b1;
+            end else if (arb_ok && rf_left != 4'd0) begin
+                mem_req <= 1'b1; mem_rf <= 1'b1; mem_we <= 1'b0; rf_left <= rf_left - 4'd1;
             end
-            if (mce && ref_cnt == 6'd37) mem_ref <= 1'b1;
+            if (a_mack) a_busy <= 1'b0;
+            if (ev_refresh) rf_left <= 4'd9;
 
             // ---- the counters and their events ----
             if (mce) begin

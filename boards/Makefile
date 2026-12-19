@@ -8,6 +8,8 @@
 #   make -C boards nes BOARD=mozart_ml1            Mozart with the ML1 module: SDRAM, as Lakritz
 #   make -C boards a2600 BOARD=lakritz|mozart_ml2 [V=c|b]
 #                                                  the Atari 2600: the menu, images from the card (docs/a2600.md)
+#   make -C boards snes BOARD=mozart_ml1 [V=a|b]   the SNES: the menu, images from the card (docs/snes.md);
+#                                                  b: the SDRAM's answers taken earlier
 #   make -C boards snes-test BOARD=mozart_ml1 [V=a|b]
 #                                                  the SNES's first board test: our cartridge in block RAM,
 #                                                  work RAM in SDRAM (docs/snes.md); b: the SDRAM's answers taken earlier
@@ -96,10 +98,27 @@ nes-game:
 	$(call build,nes-game,$(V),-DCART -I$(B)/game)
 	@echo "$(B)/mach65-nes-game-$(V)-$(BOARD).bit"
 
-.PHONY: nes nes-test nes-game a2600 snes-test
+.PHONY: nes nes-test nes-game a2600 snes-test snes
+
+# The SNES itself: the menu and images from the card (boards/snes). Boards with SDRAM.
+SNESSYS_SRC := boards/snes/top.v boards/snes/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v rtl/apu/apu.v rtl/apu/spc700.v \
+       shell/rtl/sh_dotclk.v shell/rtl/sh_video15.v shell/rtl/sh_pll_ecp5.v shell/rtl/sh_pad_snes.v shell/rtl/sh_pad.v shell/rtl/sh_sdram2x.v \
+       shell/rtl/sh_iop.v shell/rtl/sh_text.v shell/ext/mach86/m86_dvi.v shell/ext/usb_hid_host/usb_hid_host.v shell/ext/usb_hid_host/usb_hid_host_rom.v \
+       shell/ext/zeitlos/zeitlos32.v shell/ext/zeitlos/zeitlos32_alu.v shell/ext/zeitlos/zeitlos32_decode.v \
+       shell/ext/zeitlos/zeitlos32_lsu.v shell/ext/zeitlos/zeitlos32_muldiv.v shell/ext/zeitlos/zeitlos32_cexp.v shell/ext/zeitlos/spim.v
+snes:
+	@echo "$(DEFS)" | grep -q BOARD_SDRAM || { echo "the SNES wants a board with SDRAM (mozart_ml1)"; exit 1; }
+	cd $(ROOT) && $(MAKE) build/fw/iop-snes.hex build/font8x8.hex && mkdir -p $(B)
+	$(eval SV := $(if $(filter b,$(V)),b,a))
+	cd $(ROOT) && yosys -q -l $(B)/snes-$(SV).yosys.log -p "read_verilog $(DEFS) -Irtl/cpu/m816 -Irtl/apu $(SNESSYS_SRC); chparam $(SPARAMS_$(SV)) top; synth_ecp5 -top top -json $(B)/snes-$(SV).json"
+	cd $(ROOT) && nextpnr-ecp5 $(DEVICE) --package CABGA256 --speed 6 --seed $(SEED) --lpf boards/$(BOARD).lpf \
+	    --json $(B)/snes-$(SV).json --textcfg $(B)/snes-$(SV).config --report $(B)/snes-$(SV).report.json \
+	    -q -l $(B)/snes-$(SV).pnr.log
+	cd $(ROOT) && ecppack --compress $(B)/snes-$(SV).config $(B)/mach65-snes-$(SV)-$(BOARD).bit
+	cd $(ROOT) && python3 tools/pnrsum.py $(B)/snes-$(SV).pnr.log
 
 # The SNES test (boards/snes_test): boards with SDRAM.
-SNES_SRC := boards/snes_test/top.v boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v \
+SNES_SRC := boards/snes_test/top.v boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v rtl/apu/apu.v rtl/apu/spc700.v \
        shell/rtl/sh_dotclk.v shell/rtl/sh_video15.v shell/rtl/sh_pll_ecp5.v shell/rtl/sh_pad_snes.v shell/rtl/sh_sdram2x.v \
        shell/ext/mach86/m86_dvi.v shell/ext/usb_hid_host/usb_hid_host.v shell/ext/usb_hid_host/usb_hid_host_rom.v
 SPARAMS_a :=
@@ -108,7 +127,7 @@ snes-test:
 	@echo "$(DEFS)" | grep -q BOARD_SDRAM || { echo "the SNES test wants a board with SDRAM (mozart_ml1, lakritz)"; exit 1; }
 	cd $(ROOT) && $(MAKE) build/roms/mach65-snes-test.hex && mkdir -p $(B)
 	$(eval SV := $(if $(filter b,$(V)),b,a))
-	cd $(ROOT) && yosys -q -l $(B)/snes-test-$(SV).yosys.log -p "read_verilog $(DEFS) -Irtl/cpu/m816 $(SNES_SRC); chparam $(SPARAMS_$(SV)) top; synth_ecp5 -top top -json $(B)/snes-test-$(SV).json"
+	cd $(ROOT) && yosys -q -l $(B)/snes-test-$(SV).yosys.log -p "read_verilog $(DEFS) -Irtl/cpu/m816 -Irtl/apu $(SNES_SRC); chparam $(SPARAMS_$(SV)) top; synth_ecp5 -top top -json $(B)/snes-test-$(SV).json"
 	cd $(ROOT) && nextpnr-ecp5 $(DEVICE) --package CABGA256 --speed 6 --seed $(SEED) --lpf boards/$(BOARD).lpf \
 	    --json $(B)/snes-test-$(SV).json --textcfg $(B)/snes-test-$(SV).config --report $(B)/snes-test-$(SV).report.json \
 	    -q -l $(B)/snes-test-$(SV).pnr.log

@@ -17,6 +17,7 @@
 #define SNES_MODEL_H
 #include <stdint.h>
 #include "m816.h"
+#include "snes_apu.h"
 
 #define SNES_W 256
 #define SNES_H 239              /* the tallest picture: lines 1-239 */
@@ -87,8 +88,8 @@ typedef struct snes {
     /* work RAM and its port */
     uint8_t wram[0x20000];
     uint32_t wmadd;
-    /* the sound side's four ports, as a stand-in until the APU is here */
-    uint8_t apu_in[4], apu_out[4];
+    /* the sound unit */
+    snes_apu_t apu;
     /* the cartridge */
     const uint8_t *rom; uint32_t rom_size, rom_mask;
     int hirom;

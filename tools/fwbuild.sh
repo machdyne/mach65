@@ -23,4 +23,11 @@ if command -v ${oc%% *} >/dev/null 2>&1; then
 else
     python3 tools/elf2bin.py $d/iop.elf $d/iop.bin
 fi
-python3 tools/bin2hex32.py $d/iop.bin $out 16384
+# FW_KB: a smaller memory than 64 KB (the SNES's: 40). Its data must
+# then end 4 KB below its top, as link.ld has it for 64 KB.
+kb=${FW_KB:-64}
+if [ "$kb" != 64 ]; then
+    end=$(python3 tools/elfsym.py $d/iop.elf _end)
+    [ $end -le $(( kb * 1024 - 4096 )) ] || { echo "firmware: ends at $end, too much for $kb KB"; exit 1; }
+fi
+python3 tools/bin2hex32.py $d/iop.bin $out $(( kb * 256 ))

@@ -31,7 +31,11 @@
  *     registers as they are then; from then until h = 1096 the
  *     picture unit's memories take no writes if that line is being
  *     drawn (the gateware draws it in that time). Otherwise VRAM and
- *     OAM take writes in vertical blank or forced blank, CGRAM always.
+ *     OAM take writes in vertical blank or forced blank, CGRAM always;
+ *   - the sound unit (snes_apu.c) runs at 1.024 MHz in step with the
+ *     master clock, its cycle's access before the main processor's
+ *     in the same clock; a port read by the main processor in the
+ *     clock the sound processor writes it gets the byte before.
  *
  * Sources: SNESDEV (timing, memory map, MMIO, DMA and PPU register
  * pages), WDC-816.
@@ -84,6 +88,7 @@ static int tick(snes_t *s)
 {
     int extra = 0;
     s->clk++;
+    snes_apu_tick(&s->apu, s->clk);
     if (++s->h >= line_len(s)) {
         s->h = 0;
         s->hdma_line_done = 0; s->refresh_done = 0; s->ppu.drawing = 0;
@@ -206,7 +211,7 @@ static void dma_reg_wr(snes_t *s, uint16_t a, uint8_t d)
 static uint8_t bbus_rd(snes_t *s, uint8_t r)
 {
     if (r < 0x40) return snes_ppu_rd(s, r);
-    if (r < 0x80) return s->apu_out[r & 3];
+    if (r < 0x80) return snes_apu_port_rd(&s->apu, r & 3, s->clk);
     switch (r) {
     case 0x80: { uint8_t v = s->wram[s->wmadd]; s->wmadd = (s->wmadd + 1) & 0x1ffff; return v; }
     }
@@ -216,7 +221,7 @@ static uint8_t bbus_rd(snes_t *s, uint8_t r)
 static void bbus_wr(snes_t *s, uint8_t r, uint8_t d)
 {
     if (r < 0x40) { snes_ppu_wr(s, r, d); return; }
-    if (r < 0x80) { s->apu_in[r & 3] = d; return; }
+    if (r < 0x80) { snes_apu_port_wr(&s->apu, r & 3, d); return; }
     switch (r) {
     case 0x80: s->wram[s->wmadd] = d; s->wmadd = (s->wmadd + 1) & 0x1ffff; break;
     case 0x81: s->wmadd = (s->wmadd & 0x1ff00) | d; break;
@@ -510,7 +515,7 @@ void snes_reset(snes_t *s)
     s->joyout = 0; s->joy_shift[0] = s->joy_shift[1] = 0;
     s->mdr = 0; s->dma_pending = 0; s->hdma_line_done = s->hdma_init_done = s->refresh_done = 0;
     s->wmadd = 0;
-    s->apu_out[0] = 0xaa; s->apu_out[1] = 0xbb; s->apu_out[2] = s->apu_out[3] = 0;
+    snes_apu_reset(&s->apu);
     for (n = 0; n < 8; n++) {
         snes_dma_t *d = &s->dma[n];
         d->dmap = d->bbad = 0xff; d->a1t = 0xffff; d->a1b = 0xff; d->das = 0xffff; d->dasb = 0xff;

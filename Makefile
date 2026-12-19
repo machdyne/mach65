@@ -16,6 +16,7 @@ help:
 	@echo "make check-testroms  other people's NES test programs on the model (needs make testroms)"
 	@echo "make check-nes    the NES in gateware against the model: our cartridge, and the shorter test programs"
 	@echo "make check-mem    the test bitstream's system running from SDRAM, against the model"
+	@echo "make check-spc    the SPC700 (the SNES's sound processor): model and gateware against its single-step tests"
 	@echo "make check-snes   the SNES: the SDRAM controller, the gateware against the model, the test bitstream's system"
 	@echo "make check-iop    from the card to a game: the I/O processor, the menu, the loader"
 	@echo "make check-zeitlos32  the I/O processor's core with compressed instructions: expander, Zeitlos's tests"
@@ -37,7 +38,7 @@ help:
 	@echo "make roms         our test cartridges and Maus Run (needs cc65)"
 	@echo "make -C boards nes-test BOARD=lakritz|mozart_ml2    bitstreams"
 
-check: check-docs check-model check-m65 check-model816 check-m816 check-snes check-testroms check-nes check-maps check-eeprom check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
+check: check-docs check-model check-m65 check-model816 check-m816 check-spc check-snes check-testroms check-nes check-maps check-eeprom check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
 	@echo "all passed"
 
 check-docs:
@@ -83,6 +84,22 @@ build/vm816/m816_vec: $(M816_SRC) sim/m816_vec.cpp
 	verilator --cc --exe --build --public-flat-rw $(VFLAGS) -Irtl/cpu/m816 --Mdir build/vm816 -o m816_vec rtl/cpu/m816/m816.v sim/m816_vec.cpp >build/vm816.log 2>&1 || { tail -20 build/vm816.log; exit 1; }
 build/vlock816/m816_lock: $(M816_SRC) sim/m816_lock.cpp model/m816.c model/m816.h
 	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 --Mdir build/vlock816 -o m816_lock rtl/cpu/m816/m816.v sim/m816_lock.cpp model/m816.c >build/vlock816.log 2>&1 || { tail -20 build/vlock816.log; exit 1; }
+# the SPC700 (the SNES's sound processor): model and gateware against SST-SPC
+build/vecspc: sim/vecspc.c model/spc700.c model/spc700.h
+	@mkdir -p build
+	$(CC) -O2 -Wall -Wextra -o $@ sim/vecspc.c model/spc700.c
+rtl/apu/spc700_uc.vh: tools/spcuc.py
+	python3 tools/spcuc.py $@
+# our boot program for the sound processor (kept in the repository, as the microcode is)
+model/spc_ipl.h rtl/apu/spc_ipl.vh: tools/mkipl.py
+	python3 tools/mkipl.py model/spc_ipl.h rtl/apu/spc_ipl.vh
+build/vspc/spc700_vec: rtl/apu/spc700.v rtl/apu/spc700_uc.vh sim/spc700_vec.cpp
+	verilator --cc --exe --build --public-flat-rw $(VFLAGS) -Irtl/apu --top-module spc700 --Mdir build/vspc -o spc700_vec rtl/apu/spc700.v sim/spc700_vec.cpp >build/vspc.log 2>&1 || { tail -20 build/vspc.log; exit 1; }
+check-spc: build/vecspc build/vspc/spc700_vec
+	@test -d $(VEC)/spc700 || { echo "no vectors: make vectors"; exit 1; }
+	./build/vecspc $(VEC)/spc700/*.bin
+	./build/vspc/spc700_vec $(VEC)/spc700/*.bin
+	./build/vspc/spc700_vec -r $(VEC)/spc700/*.bin
 check-m816: build/vm816/m816_vec build/vlock816/m816_lock
 	@test -d $(VEC)/65816 || { echo "no vectors: make vectors"; exit 1; }
 	./build/vm816/m816_vec $(VEC)/65816/*.bin
@@ -128,26 +145,36 @@ build/roms/mach65-snes-test.hex: build/roms/mach65-snes-test.sfc
 	python3 -c "import sys; d = open(sys.argv[1], 'rb').read(); open(sys.argv[2], 'w').write(''.join('%02x\\n' % b for b in d))" $< $@
 
 # ---- the SNES ----
-SNES_RTL := rtl/snes/snes.v rtl/snes/snes_ppu.v $(M816_SRC)
-SNES_MODEL := model/snes.c model/snes_ppu.c model/snes.h model/m816.c model/m816.h
+SNES_RTL := rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/spc700.v rtl/apu/spc700_uc.vh rtl/apu/spc_ipl.vh $(M816_SRC)
+SNES_MODEL := model/snes.c model/snes_ppu.c model/snes.h model/m816.c model/m816.h model/snes_apu.c model/snes_apu.h model/spc700.c model/spc700.h model/spc_ipl.h
 build/snesrun: sim/snesrun.c $(SNES_MODEL)
 	@mkdir -p build
-	$(CC) -O2 -Wall -Wextra -o $@ sim/snesrun.c model/snes.c model/snes_ppu.c model/m816.c
+	$(CC) -O2 -Wall -Wextra -o $@ sim/snesrun.c model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/spc700.c
 build/vsdram2x/sdram2x_tb: shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp sim/sdram2x_part.h
 	verilator --cc --exe --build $(VFLAGS) --top-module sh_sdram2x --Mdir build/vsdram2x -o sdram2x_tb shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp >build/vsdram2x.log 2>&1 || { tail -20 build/vsdram2x.log; exit 1; }
 build/vsdram2x0/sdram2x_tb: shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp sim/sdram2x_part.h
 	verilator --cc --exe --build $(VFLAGS) -GCAPTURE_NEG=0 --top-module sh_sdram2x --Mdir build/vsdram2x0 -o sdram2x_tb shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp >build/vsdram2x0.log 2>&1 || { tail -20 build/vsdram2x0.log; exit 1; }
 build/vsnes/snes_tb: $(SNES_RTL) $(SNES_MODEL) sim/snes_tb.cpp
-	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 --top-module snes --Mdir build/vsnes -o snes_tb rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v sim/snes_tb.cpp model/snes.c model/snes_ppu.c model/m816.c >build/vsnes.log 2>&1 || { tail -20 build/vsnes.log; exit 1; }
+	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 -Irtl/apu --top-module snes --Mdir build/vsnes -o snes_tb rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/spc700.v rtl/cpu/m816/m816.v sim/snes_tb.cpp model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/spc700.c >build/vsnes.log 2>&1 || { tail -20 build/vsnes.log; exit 1; }
 build/vsnessys/snes_sys_tb: $(SNES_RTL) $(SNES_MODEL) boards/snes_test/snes_sys.v shell/rtl/sh_sdram2x.v shell/rtl/sh_dotclk.v sim/snes_sys_tb.cpp sim/sdram2x_part.h
-	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 --top-module snes_sys --Mdir build/vsnessys -o snes_sys_tb boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v shell/rtl/sh_sdram2x.v shell/rtl/sh_dotclk.v sim/snes_sys_tb.cpp model/snes.c model/snes_ppu.c model/m816.c >build/vsnessys.log 2>&1 || { tail -20 build/vsnessys.log; exit 1; }
+	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 -Irtl/apu --top-module snes_sys --Mdir build/vsnessys -o snes_sys_tb boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/spc700.v rtl/cpu/m816/m816.v shell/rtl/sh_sdram2x.v shell/rtl/sh_dotclk.v sim/snes_sys_tb.cpp model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/spc700.c >build/vsnessys.log 2>&1 || { tail -20 build/vsnessys.log; exit 1; }
+SNES_IOP_RTL := boards/snes/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/spc700.v rtl/cpu/m816/m816.v \
+       shell/rtl/sh_sdram2x.v shell/rtl/sh_dotclk.v shell/rtl/sh_iop.v shell/rtl/sh_text.v shell/rtl/sh_video15.v shell/ext/mach86/m86_dvi.v \
+       shell/ext/zeitlos/zeitlos32.v shell/ext/zeitlos/zeitlos32_alu.v shell/ext/zeitlos/zeitlos32_decode.v shell/ext/zeitlos/zeitlos32_lsu.v \
+       shell/ext/zeitlos/zeitlos32_muldiv.v shell/ext/zeitlos/zeitlos32_cexp.v shell/ext/zeitlos/spim.v
+build/vsnesiop/snes_iop_tb: $(SNES_IOP_RTL) $(SNES_MODEL) sim/snes_iop_tb.cpp sim/sdram2x_part.h sim/sdcard_model.h
+	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 -Irtl/apu -Ishell/ext/zeitlos --top-module snes_sys --Mdir build/vsnesiop -o snes_iop_tb $(SNES_IOP_RTL) sim/snes_iop_tb.cpp model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/spc700.c >build/vsnesiop.log 2>&1 || { tail -20 build/vsnesiop.log; exit 1; }
 # the controller alone, both capture edges; the machine against the model, 120 frames
-# with a pad held (B, up, X); the test bitstream's system with its SDRAM, 30 frames
-check-snes: roms build/snesrun build/vsdram2x/sdram2x_tb build/vsdram2x0/sdram2x_tb build/vsnes/snes_tb build/vsnessys/snes_sys_tb
+# with a pad held (B, up, X), the sound processor's cycles too; the test bitstream's
+# system with its SDRAM, 90 frames (past the sound program's loading); the whole SNES system
+# from the card: the firmware's menu, Start, the image loaded, then the machine against the model
+check-snes: roms firmware build/snesrun build/vsdram2x/sdram2x_tb build/vsdram2x0/sdram2x_tb build/vsnes/snes_tb build/vsnessys/snes_sys_tb build/vsnesiop/snes_iop_tb
 	./build/vsdram2x/sdram2x_tb 300000
 	./build/vsdram2x0/sdram2x_tb 100000
 	./build/vsnes/snes_tb -f 120 -p 8840 build/roms/mach65-snes-test.sfc
-	./build/vsnessys/snes_sys_tb -f 30 -p 8840 build/roms/mach65-snes-test.sfc
+	./build/vsnessys/snes_sys_tb -f 90 -p 8840 build/roms/mach65-snes-test.sfc
+	python3 tools/mkfatimg.py build/cardsnes.img -d SNES "MACH65 SNES TEST.SFC=build/roms/mach65-snes-test.sfc"
+	./build/vsnesiop/snes_iop_tb build/cardsnes.img build/roms/mach65-snes-test.sfc -f 90 -p 8840
 
 # ---- the NES ----
 NES_RTL := rtl/nes/nes.v rtl/nes/nes_cart.v rtl/nes/nes_mmc5.v rtl/nes/nes_eeprom.v rtl/nes/nes_ppu.v rtl/nes/nes_apu.v rtl/cpu/m65/m65.v
@@ -339,7 +366,7 @@ FW_OBJCOPY ?= llvm-objcopy
 FW_FLAGS := -march=rv32imc -mabi=ilp32 -Os -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -ffunction-sections -fdata-sections
 FW_SRC := shell/fw/start.S shell/fw/main.c shell/fw/sd.c shell/fw/fat.c shell/fw/fatw.c shell/fw/lib.c \
           shell/fw/usb.c shell/fw/hidpad.c shell/fw/pads.c shell/fw/settings.c shell/fw/catalog.c
-firmware: build/fw/iop.hex build/fw/iop-ddr3.hex build/fw/iop-a2600.hex build/fw/iop-a2600-ddr3.hex build/font8x8.hex
+firmware: build/fw/iop.hex build/fw/iop-ddr3.hex build/fw/iop-a2600.hex build/fw/iop-a2600-ddr3.hex build/fw/iop-snes.hex build/font8x8.hex
 # one firmware a kind of main memory: iop.hex (SDRAM), iop-ddr3.hex
 FW_DEPS := $(FW_SRC) $(wildcard shell/fw/*.h) shell/fw/link.ld tools/bin2hex32.py
 FW_OBJS := start.o main.o sd.o fat.o fatw.o lib.o
@@ -351,6 +378,9 @@ build/fw/iop-a2600.hex: $(FW_DEPS) shell/fw/mem_sdram.c
 	sh tools/fwbuild.sh sdram:a2600 $@ "$(FW_CC) $(FW_FLAGS) -DMACHINE_A2600" "$(FW_LD)" "$(FW_OBJCOPY)" $(FW_SRC)
 build/fw/iop-a2600-ddr3.hex: $(FW_DEPS) shell/fw/mem_ddr3.c
 	sh tools/fwbuild.sh ddr3:a2600 $@ "$(FW_CC) $(FW_FLAGS) -DMACHINE_A2600" "$(FW_LD)" "$(FW_OBJCOPY)" $(FW_SRC)
+# the SNES's: its list shorter (512 images), for a smaller memory (boards/snes)
+build/fw/iop-snes.hex: $(FW_DEPS) shell/fw/mem_sdram.c shell/fw/usb_none.c
+	FW_KB=40 sh tools/fwbuild.sh sdram:snes $@ "$(FW_CC) $(FW_FLAGS) -DMACHINE_SNES -DCAT_MAX=512 -DSTACK_TOP=0xa000" "$(FW_LD)" "$(FW_OBJCOPY)" $(subst shell/fw/usb.c,shell/fw/usb_none.c,$(FW_SRC))
 build/font8x8.hex: roms/common/font8x8.mem tools/mkfont.py
 	@mkdir -p build
 	python3 tools/mkfont.py $< $@
@@ -525,4 +555,4 @@ check-pad:
 	@mkdir -p build
 	iverilog -g2012 -o build/pad_tb sim/pad_tb.v shell/rtl/sh_pad.v && vvp -n build/pad_tb
 
-.PHONY: check-snes check-model816 check-m816 check-eeprom check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean
+.PHONY: check-spc check-snes check-model816 check-m816 check-eeprom check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean
