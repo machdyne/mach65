@@ -52,12 +52,18 @@ static int pclock()
 
 int main(int argc, char **argv)
 {
-    if (argc < 3) { fprintf(stderr, "snes_iop_tb card.img image.sfc [-f frames] [-p pad]\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "snes_iop_tb card.img image.sfc [-f frames] [-p pad] [-s save.sav] [-o card-after.img]\n"
+                                    "  -s: the model's cartridge RAM from this (the save the card has for the image)\n"
+                                    "  -o: after the frames, back to the menu, and the card as it is then to this file\n"); return 2; }
+    Verilated::commandArgs(argc, argv);
     int frames = 30;
     uint16_t pad = 0;
+    const char *sav = NULL, *out = NULL;
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "-f") && i + 1 < argc) frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-p") && i + 1 < argc) pad = (uint16_t)strtol(argv[++i], NULL, 16);
+        else if (!strcmp(argv[i], "-s") && i + 1 < argc) sav = argv[++i];
+        else if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
     }
     FILE *f = fopen(argv[1], "rb");
     if (!f) { perror(argv[1]); return 2; }
@@ -107,6 +113,13 @@ int main(int argc, char **argv)
 
     // from here: the machine against the model
     snes_reset(&M);
+    if (sav) {
+        FILE *sf = fopen(sav, "rb");
+        if (!sf) { perror(sav); return 2; }
+        size_t n = fread(M.sram, 1, sizeof M.sram, sf);
+        fclose(sf);
+        if (n != M.sram_size) { printf("snes_iop_tb: %s has %zu bytes, the cartridge RAM %u\n", sav, n, (unsigned)M.sram_size); return 1; }
+    }
     top->pad0 = pad;
     uint64_t ticks = 0, cycles = 0, lines = 0;
     int frame = 0;
@@ -142,6 +155,20 @@ int main(int argc, char **argv)
                 if (line == 1) frame++;
             }
         }
+    }
+    if (out) {
+        // back to the menu, and the save written on the way
+        long wb = card.wblocks;
+        top->menu_key = 1;
+        for (int i = 0; i < 25200 * 100; i++) { pclock(); pc++; }
+        top->menu_key = 0;
+        for (int i = 0; i < 25200 * 600; i++) { pclock(); pc++; }
+        FILE *o = fopen(out, "wb");
+        if (!o || fwrite(card.img.data(), 1, card.img.size(), o) != card.img.size()) { perror(out); return 2; }
+        fclose(o);
+        printf("snes_iop_tb: back at the menu, %ld blocks written to the card (%ld before), the card to %s\n", card.wblocks - wb, wb, out);
+        FILE *mo = fopen("build/snes_iop_model.sav", "wb");
+        if (mo) { fwrite(M.sram, 1, M.sram_size, mo); fclose(mo); }
     }
     double avg = (step * STEP - P.first) / P.refs;
     printf("snes_iop_tb: %d frames from the card: %llu processor cycles, %llu lines, %llu master clocks: the same\n",

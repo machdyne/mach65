@@ -5,7 +5,7 @@
  * The machine (rtl/snes/snes.v) runs our test cartridge (roms/snes/
  * test), built into block RAM, with its work RAM in the board's SDRAM
  * on sh_sdram2x: the first step to the SNES on a board. No card, no
- * menu, no sound (the machine has none yet).
+ * menu; the sound to the DAC.
  *
  * Clocks, from one PLL: 48 * 21/8 = 126 MHz for the DVI bits, a 25.2
  * MHz pixel clock, and 50.4 MHz for the SDRAM, its edges on the pixel
@@ -119,7 +119,8 @@ module top #(
         .pclk(pclk), .clk2(clk2), .rst_p(rst_p), .rst_m(rst_m), .ready(ready), .pad0(pad0), .pad1(pad1),
         .pix_we(pix_we), .pix_x(pix_x), .pix_line(pix_line), .pix(pix), .frame_start(frame_start),
         .vid_dot(vdot), .vid_line(vline),
-        .dbg_mce(), .dbg_alate(), .dbg_cyc(), .dbg_addr(), .dbg_wr(), .dbg_io(), .dbg_data(),
+        .dbg_mce(), .dbg_alate(), .snd_stb(), .snd_l(), .snd_r(),
+        .aud_sd_l(), .aud_sd_r(), .aud_bck(a_bck), .aud_ws(a_ws), .aud_din(a_din), .dbg_cyc(), .dbg_addr(), .dbg_wr(), .dbg_io(), .dbg_data(),
         .sd_cke(sdram_cke), .sd_cs_n(sdram_cs_n), .sd_ras_n(sdram_ras_n), .sd_cas_n(sdram_cas_n), .sd_we_n(sdram_we_n),
         .sd_ba(sdram_ba), .sd_a(sdram_a), .sd_dm(sdram_dm), .sd_dq_o(dq_o), .sd_dq_oe(dq_oe), .sd_dq_i(sdram_dq));
     wire [15:0] dq_o;
@@ -150,11 +151,11 @@ module top #(
     always @(posedge pclk) if (frame_start) begin fcnt <= fcnt + 5'd1; if (fcnt == 5'd31) blink <= !blink; end
     assign LED_B = ready ? blink : 1'b1;
 
+    wire a_bck, a_ws, a_din;
 `ifdef BOARD_PT8211
-    // silence
-    assign AUD_BCK = 1'b0;
-    assign AUD_WS = 1'b0;
-    assign AUD_DIN = 1'b0;
+    assign AUD_BCK = a_bck;
+    assign AUD_WS = a_ws;
+    assign AUD_DIN = a_din;
 `endif
 endmodule
 `default_nettype wire

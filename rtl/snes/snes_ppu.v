@@ -2,7 +2,8 @@
  * mach65 -- the SNES's picture unit in gateware: its registers, VRAM,
  * CGRAM and OAM, and the line drawn from them. It follows
  * model/snes_ppu.c, and has what it has: backgrounds in modes 0-4,
- * sprites, the main screen's layer switches, brightness, forced blank.
+ * sprites, the main and sub screens, windows, colour maths,
+ * brightness, forced blank.
  *
  * Registers are read and written in the clock of the access (`rd`,
  * `wr`, combinational from snes.v), as the model's master clock has
@@ -18,9 +19,12 @@
  *     search through the 128 for up to 32 on the line, then their
  *     8-dot slivers (34 at most), the last found first, into the
  *     sprite line buffer;
- *   - then the dots: the layers in front of each other by the mode's
- *     order, CGRAM, brightness: one dot a clock on `pix`.
- * All in under 900 clocks; until h = 1096 the memories are the
+ *   - then the dots: for the main screen and the sub screen, the layers
+ *     each shows (less those its window hides) in front of each other
+ *     by the mode's order; the two colours from CGRAM, one a clock;
+ *     colour maths; brightness: a dot every other clock on `pix`.
+ * All in under 1,100 clocks (a line has 1,182 between h = 88 and
+ * h = 1096); until h = 1096 the memories are the
  * line's and take no writes from the processor (the model says the
  * same).
  *
@@ -169,7 +173,10 @@ module snes_ppu (
     reg  [7:0]  sc [0:3];
     reg  [3:0]  nba [0:3];
     reg  [9:0]  lh [0:3], lv [0:3];
-    reg  [4:0]  ltm;
+    reg  [4:0]  ltm;                    // fetched: on either screen
+    reg  [4:0]  lmain, lsub, lmw, lsw;
+    reg  [7:0]  lwsel0, lwsel1, lwsel2, lwh0, lwh1, lwh2, lwh3, lwbg, lwobj, lcgw, lcgadd;
+    reg  [14:0] lcol;
     reg  [7:0]  lobsel;
     reg  [3:0]  bright;
     reg  [6:0]  sfirst;
@@ -402,8 +409,12 @@ module snes_ppu (
     reg  [8:0]  cx;
     reg  [3:0]  f [0:3];
     reg  [1:0]  p1_s0, p1_s1, p1_s2, p1_s3, p2_s0, p2_s1, p2_s2, p2_s3;
-    reg         p1_v, p2_v, p3_v, p4_v;
-    reg  [7:0]  p1_x, p2_x, p3_x, p4_x;
+    reg         p1_v, p2_v, p3_v, p4_v, p5_v, p6_v, cph;
+    reg  [7:0]  p1_x, p2_x, p3_x, p4_x, p5_x, p6_x, p3_sidx;
+    reg         p3_clip, p4_clip, p5_clip, p3_math, p4_math, p5_math, p3_fixed, p4_fixed, p5_fixed, p3_sback, p4_sback, p5_sback;
+    reg  [14:0] p5_m, p6_c;
+    wire [14:0] p5_o = p5_fixed ? lcol : cgb_q;
+    wire        p5_half = lcgadd[6] && !p5_clip && !(p5_sback && lcgw[1]);
     function [8:0] pick;
         input [35:0] w;
         input [1:0]  s;
@@ -454,18 +465,71 @@ module snes_ppu (
             endcase
         end
     endfunction
+    // ---- windows at dot x: n 0-3 BG1-4, 4 sprites, 5 the colour window ----
+    function win;
+        input [3:0] sel;
+        input [1:0] lg;
+        input       in1, in2;
+        reg         w1, w2;
+        begin
+            w1 = in1 ^ sel[0]; w2 = in2 ^ sel[2];
+            case ({sel[3], sel[1]})
+            2'b00: win = 1'b0;
+            2'b01: win = w1;
+            2'b10: win = w2;
+            default: case (lg)
+                2'd0: win = w1 | w2;
+                2'd1: win = w1 & w2;
+                2'd2: win = w1 ^ w2;
+                default: win = ~(w1 ^ w2);
+                endcase
+            endcase
+        end
+    endfunction
+    wire        in1 = p2_x >= lwh0 && p2_x <= lwh1;
+    wire        in2 = p2_x >= lwh2 && p2_x <= lwh3;
+    wire [5:0]  wn = { win(lwsel2[7:4], lwobj[3:2], in1, in2), win(lwsel2[3:0], lwobj[1:0], in1, in2),
+                       win(lwsel1[7:4], lwbg[7:6], in1, in2), win(lwsel1[3:0], lwbg[5:4], in1, in2),
+                       win(lwsel0[7:4], lwbg[3:2], in1, in2), win(lwsel0[3:0], lwbg[1:0], in1, in2) };
+    wire [4:0]  mm = lmain & ~(lmw & wn[4:0]);
+    wire [4:0]  sm = lsub & ~(lsw & wn[4:0]);
+
+    // ---- the dot in front on each screen: its colour index and its layer (5: the backdrop) ----
     reg  [8:0]  d0, d1, d2, d3;
-    reg  [4:0]  rank, best;
-    reg  [7:0]  idx;
+    reg  [4:0]  rank, best, sbest;
+    reg  [7:0]  idx, sidx;
+    reg  [2:0]  lay, slay;
     always @* begin
         d0 = pick(br_q0, p2_s0); d1 = pick(br_q1, p2_s1); d2 = pick(br_q2, p2_s2); d3 = pick(br_q3, p2_s3);
-        best = 5'd31; idx = 8'd0; rank = 5'd31;
-        if (bpp_of(mode, 2'd0) != 4'd0 && ltm[0] && d0[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd0, {1'b0, d0[8]}); if (rank < best) begin best = rank; idx = d0[7:0]; end end
-        if (bpp_of(mode, 2'd1) != 4'd0 && ltm[1] && d1[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd1, {1'b0, d1[8]}); if (rank < best) begin best = rank; idx = d1[7:0]; end end
-        if (bpp_of(mode, 2'd2) != 4'd0 && ltm[2] && d2[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd2, {1'b0, d2[8]}); if (rank < best) begin best = rank; idx = d2[7:0]; end end
-        if (bpp_of(mode, 2'd3) != 4'd0 && ltm[3] && d3[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd3, {1'b0, d3[8]}); if (rank < best) begin best = rank; idx = d3[7:0]; end end
-        if (ltm[4] && sr_q[10]) begin rank = rank_of(mode, bg3hi, 3'd4, sr_q[9:8]); if (rank < best) begin best = rank; idx = sr_q[7:0]; end end
+        best = 5'd31; idx = 8'd0; lay = 3'd5; sbest = 5'd31; sidx = 8'd0; slay = 3'd5; rank = 5'd31;
+        if (bpp_of(mode, 2'd0) != 4'd0 && d0[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd0, {1'b0, d0[8]});
+            if (mm[0] && rank < best) begin best = rank; idx = d0[7:0]; lay = 3'd0; end
+            if (sm[0] && rank < sbest) begin sbest = rank; sidx = d0[7:0]; slay = 3'd0; end end
+        if (bpp_of(mode, 2'd1) != 4'd0 && d1[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd1, {1'b0, d1[8]});
+            if (mm[1] && rank < best) begin best = rank; idx = d1[7:0]; lay = 3'd1; end
+            if (sm[1] && rank < sbest) begin sbest = rank; sidx = d1[7:0]; slay = 3'd1; end end
+        if (bpp_of(mode, 2'd2) != 4'd0 && d2[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd2, {1'b0, d2[8]});
+            if (mm[2] && rank < best) begin best = rank; idx = d2[7:0]; lay = 3'd2; end
+            if (sm[2] && rank < sbest) begin sbest = rank; sidx = d2[7:0]; slay = 3'd2; end end
+        if (bpp_of(mode, 2'd3) != 4'd0 && d3[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd3, {1'b0, d3[8]});
+            if (mm[3] && rank < best) begin best = rank; idx = d3[7:0]; lay = 3'd3; end
+            if (sm[3] && rank < sbest) begin sbest = rank; sidx = d3[7:0]; slay = 3'd3; end end
+        if (sr_q[10]) begin rank = rank_of(mode, bg3hi, 3'd4, sr_q[9:8]);
+            if (mm[4] && rank < best) begin best = rank; idx = sr_q[7:0]; lay = 3'd4; end
+            if (sm[4] && rank < sbest) begin sbest = rank; sidx = sr_q[7:0]; slay = 3'd4; end end
     end
+
+    // ---- colour maths, from the stage's copies: m the main dot, o the other ----
+    function [4:0] cmath;
+        input [4:0] a, b;
+        input       sub, half;
+        reg   [6:0] t;
+        begin
+            t = sub ? {2'b00, a} - {2'b00, b} : {2'b00, a} + {2'b00, b};
+            if (half) t = {t[6], t[6:1]};
+            cmath = t[6] ? 5'd0 : (t[5] ? 5'd31 : t[4:0]);
+        end
+    endfunction
     function [4:0] dim;
         input [4:0] c;
         input [3:0] b;
@@ -495,7 +559,7 @@ module snes_ppu (
             m7a <= 16'd0; m7b <= 16'd0; m7c <= 16'd0; m7d <= 16'd0; m7x <= 13'd0; m7y <= 13'd0; m7_latch <= 8'd0; m7b_last <= 8'd0;
             oph <= 9'd0; opv <= 9'd0; oph_hi <= 1'b0; opv_hi <= 1'b0; latched <= 1'b0; stat_over <= 8'd0;
             drawing <= 1'b0; bst <= B_IDLE; sst <= S_IDLE; cst <= 1'b0; started <= 1'b0;
-            p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; wq_n <= 2'd0; sv <= 2'd0;
+            p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; p5_v <= 1'b0; p6_v <= 1'b0; cph <= 1'b0; wq_n <= 2'd0; sv <= 2'd0;
             c1_v <= 1'b0; c2_v <= 1'b0; c1_l <= 1'b0; c2_l <= 1'b0; dq_v <= 1'b0; bk <= 3'd0;
             vload <= 1'b0; vload_d <= 1'b0; L <= 9'd1;
             for (i = 0; i < 32; i = i + 1) oamhi[i] <= 8'd0;
@@ -605,7 +669,11 @@ module snes_ppu (
                     f[i] <= bgmode[4 + i] ? hofs[i][3:0] : {1'b0, hofs[i][2:0]};
                 end
                 nba[0] <= bgnba[0][3:0]; nba[1] <= bgnba[0][7:4]; nba[2] <= bgnba[1][3:0]; nba[3] <= bgnba[1][7:4];
-                ltm <= tm[4:0]; lobsel <= obsel; bright <= inidisp[3:0];
+                ltm <= tm[4:0] | ts[4:0]; lmain <= tm[4:0]; lsub <= ts[4:0]; lmw <= tmw[4:0]; lsw <= tsw[4:0];
+                lwsel0 <= wsel[0]; lwsel1 <= wsel[1]; lwsel2 <= wsel[2];
+                lwh0 <= wh[0]; lwh1 <= wh[1]; lwh2 <= wh[2]; lwh3 <= wh[3];
+                lwbg <= wbglog; lwobj <= wobjlog; lcgw <= cgwsel; lcgadd <= cgadsub; lcol <= coldata;
+                lobsel <= obsel; bright <= inidisp[3:0];
                 sfirst <= oam_prio ? oamreload[7:1] : 7'd0;
                 black <= inidisp[7];
                 drawing <= !inidisp[7];
@@ -723,10 +791,11 @@ module snes_ppu (
 
             // ---- the dots ----
             if (started && bst == B_DONE && sst == S_DONE && wq_n == 2'd0 && !sw_we) begin
-                started <= 1'b0; cst <= 1'b1; cx <= 9'd0;
+                started <= 1'b0; cst <= 1'b1; cx <= 9'd0; cph <= 1'b0;
             end
             p1_v <= 1'b0;
-            if (cst) begin
+            if (cst) cph <= ~cph;
+            if (cst && !cph) begin
                 br_a0 <= ({1'b0, cx[7:0]} + {5'd0, f[0]}) >> 2;
                 br_a1 <= ({1'b0, cx[7:0]} + {5'd0, f[1]}) >> 2;
                 br_a2 <= ({1'b0, cx[7:0]} + {5'd0, f[2]}) >> 2;
@@ -740,13 +809,37 @@ module snes_ppu (
             end
             if (p1_v) begin sw_we <= 1'b1; sw_a <= p1_x; sw_d <= 11'd0; end   // read: now empty for the next line
             p2_v <= p1_v; p2_x <= p1_x; p2_s0 <= p1_s0; p2_s1 <= p1_s1; p2_s2 <= p1_s2; p2_s3 <= p1_s3;
+            // p2: the main dot's colour asked, the rest decided; p3: the sub
+            // dot's asked; p4: the main's taken; p5: the sub's, and the maths;
+            // p6: brightness, out
             p3_v <= p2_v; p3_x <= p2_x;
-            if (p2_v) cgb_a <= black ? 8'd0 : idx;
-            p4_v <= p3_v; p4_x <= p3_x;
-            if (p4_v) begin
-                pix_we <= 1'b1; pix_x <= p4_x; pix_line <= L[7:0] - 8'd1;
-                pix <= black ? 15'd0 : {dim(cgb_q[14:10], bright), dim(cgb_q[9:5], bright), dim(cgb_q[4:0], bright)};
+            if (p2_v) begin
+                cgb_a <= black ? 8'd0 : idx; p3_sidx <= sidx;
+                case (lcgw[7:6]) 2'd0: p3_clip <= 1'b0; 2'd1: p3_clip <= !wn[5]; 2'd2: p3_clip <= wn[5]; default: p3_clip <= 1'b1; endcase
+                p3_math <= (lcgw[5:4] == 2'd0 || (lcgw[5:4] == 2'd1 && wn[5]) || (lcgw[5:4] == 2'd2 && !wn[5]))
+                           && lcgadd[lay] && (lay != 3'd4 || idx[6]);
+                p3_fixed <= !lcgw[1] || slay == 3'd5;
+                p3_sback <= slay == 3'd5;
             end
+            if (p3_v) cgb_a <= p3_sidx;
+            p4_v <= p3_v; p4_x <= p3_x; p4_clip <= p3_clip; p4_math <= p3_math; p4_fixed <= p3_fixed; p4_sback <= p3_sback;
+            if (p4_v) p5_m <= p4_clip ? 15'd0 : cgb_q;
+            p5_v <= p4_v; p5_x <= p4_x; p5_clip <= p4_clip; p5_math <= p4_math; p5_fixed <= p4_fixed; p5_sback <= p4_sback;
+            p6_v <= p5_v; p6_x <= p5_x;
+            if (p5_v) begin
+                if (p5_math) p6_c <= { cmath(p5_m[14:10], p5_o[14:10], lcgadd[7], p5_half),
+                                       cmath(p5_m[9:5], p5_o[9:5], lcgadd[7], p5_half),
+                                       cmath(p5_m[4:0], p5_o[4:0], lcgadd[7], p5_half) };
+                else p6_c <= p5_m;
+            end
+            if (p6_v) begin
+                pix_we <= 1'b1; pix_x <= p6_x; pix_line <= L[7:0] - 8'd1;
+                pix <= black ? 15'd0 : {dim(p6_c[14:10], bright), dim(p6_c[9:5], bright), dim(p6_c[4:0], bright)};
+            end
+`ifdef VERILATOR
+            if (h_n == 11'd1095 && drawing && (cst || p1_v || p2_v || p3_v || p4_v || p5_v || p6_v || started))
+                $display("snes_ppu: line %0d not done by h = 1096", L);
+`endif
         end
     end
 endmodule

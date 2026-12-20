@@ -208,14 +208,21 @@ static void draw(int top, int cur)
 }
 
 /*
- * The memory at 6000h of a cartridge with a battery is kept on the
- * card: \SYS\MACH65\SAVES\NES\ and the image's short name with .SAV,
- * 8 KB. It is read when the image is loaded, and written when the
- * game has changed it: once the memory has been quiet for a second
- * (so that what is written is not half of something), at most every
- * five seconds, and on the way back to the menu.
+ * The memory of a cartridge with a battery is kept on the card:
+ * \SYS\MACH65\SAVES\NES\ (the 8 KB at 6000h) or \SYS\MACH65\SAVES\SNES\
+ * (the cartridge RAM, its size from the header), as the image's short
+ * name with .SAV. It is read when the image is loaded, and written
+ * when the game has changed it: once the memory has been quiet for a
+ * second (so that what is written is not half of something), at most
+ * every five seconds, and on the way back to the menu.
  */
-#define SAVE_SIZE 8192
+#ifdef MACHINE_SNES
+#define SAVE_DIR "SNES"
+static uint32_t save_size = 8192;
+#else
+#define SAVE_DIR "NES"
+#define save_size 8192u
+#endif
 static int battery;		/* the running image has one */
 static char save_name[13];
 static int save_wanted;		/* the memory has changed since it was last written */
@@ -240,19 +247,19 @@ static void __attribute__((unused)) save_load(const fat_entry_t *image)
 	uint32_t n = 0;
 	memcpy(save_name, image->name, l + 1);
 	memcpy(save_name + l - 3, "SAV", 3);
-	mb_snprintf(path, sizeof path, "\\SYS\\MACH65\\SAVES\\NES\\%s", save_name);
+	mb_snprintf(path, sizeof path, "\\SYS\\MACH65\\SAVES\\" SAVE_DIR "\\%s", save_name);
 	save_serial = fatw_serial(vol);
 	io_wr(IO_SADDR, 0);
-	if (battery && fat_find(vol, path, &e) && !(e.attr & FAT_ATTR_DIR) && e.size == SAVE_SIZE) {
+	if (battery && fat_find(vol, path, &e) && !(e.attr & FAT_ATTR_DIR) && e.size == save_size) {
 		fat_open(vol, &e, &f);
-		for (; n < SAVE_SIZE; n += 512) {
+		for (; n < save_size; n += 512) {
 			if (fat_read(&f, buf, 512) != 512)
 				break;
 			for (int i = 0; i < 512; i++)
 				io_wr(IO_SDATA, buf[i]);
 		}
 	}
-	for (; n < SAVE_SIZE; n++)
+	for (; n < save_size; n++)
 		io_wr(IO_SDATA, 0);
 	(void)io_rd(IO_SSTAT);
 	save_wanted = 0;
@@ -275,9 +282,9 @@ static int save_store(void)
 		return FATW_IO;
 	if ((r = fatw_mkdir(vol, d.cluster, "SAVES", &c1)) != 0)
 		return r;
-	if ((r = fatw_mkdir(vol, c1, "NES", &c2)) != 0)
+	if ((r = fatw_mkdir(vol, c1, SAVE_DIR, &c2)) != 0)
 		return r;
-	if ((r = fatw_save(vol, c2, save_name, SAVE_SIZE, wram_fill, 0)) != 0)
+	if ((r = fatw_save(vol, c2, save_name, save_size, wram_fill, 0)) != 0)
 		return r;
 	/* changed while it was being written: what is on the card may be
 	   half of each; it is written again soon */
@@ -345,8 +352,9 @@ static const char *load(const fat_entry_t *e, int tag)
    if it has one), its cartridge RAM at 40000h cleared, and the header
    that scores best of the two places it can be (LoROM 7FC0h, HiROM
    FFC0h) chosen, as model/snes.c chooses it. CART: bit 0 HiROM, 4-2
-   the RAM's size (1 KB << n, 0 none), 31-8 the ROM's size / 256. No
-   saves yet: the RAM starts empty each time. */
+   the RAM's size (1 KB << n, 0 none), 31-8 the ROM's size / 256.
+   With a battery (the header's cartridge type 2 or 5: RAM and a
+   battery), the RAM from the card's save, else cleared. */
 static uint8_t hdr[2][64];
 static int header_score(const uint8_t *h, int hi)
 {
@@ -397,10 +405,15 @@ static const char *load(const fat_entry_t *e, int tag)
 	ram = hdr[hirom][0x18];
 	if (ram > 7)
 		ram = 0;
-	io_wr(IO_LADDR, 0x40000u);
-	for (uint32_t i = 0; ram && i < (0x400u << ram); i++)
-		io_wr(IO_LDATA, 0);
-	battery = 0;
+	battery = ram && ((hdr[hirom][0x16] & 0x0f) == 2 || (hdr[hirom][0x16] & 0x0f) == 5);
+	save_size = ram ? 0x400u << ram : 0;
+	if (battery)
+		save_load(e);
+	else {
+		io_wr(IO_LADDR, 0x40000u);
+		for (uint32_t i = 0; i < save_size; i++)
+			io_wr(IO_LDATA, 0);
+	}
 	cart = (uint32_t)hirom | ram << 2 | (size >> 8) << 8;
 	io_wr(IO_CART, cart);
 	return 0;

@@ -9,11 +9,15 @@
  * The pads come in from the board top as the machine wants them (the
  * SNES's twelve buttons, sh_pad_snes.v) and as the menu wants them
  * (eight, sh_pad.v); the I/O processor has no USB host of its own here.
- * No sound yet: the sound unit's DSP is still only its registers.
+ * The sound: the DSP's samples to sh_audio_st.v.
  *
  * Main memory: the machine's requests (snes.v), or, while the machine
  * is held, the I/O processor's loader: one byte, then `w_done` three
- * clocks later.
+ * clocks later. The cartridge RAM's port for saves (IO_SADDR,
+ * IO_SDATA: 40000h on): while the machine is held, a request of its
+ * own; while it runs, through the machine's port for another
+ * (x_req), in clocks the machine leaves free. IO_SSTAT's bit: the
+ * machine wrote to the cartridge RAM.
  *
  * NOT RUN ON A BOARD.
  * Sources: as the modules'; the cartridge word is shell/fw/main.c's.
@@ -58,6 +62,11 @@ module snes_sys #(
     output wire        dbg_io,
     output wire [7:0]  dbg_data,
     output wire        dbg_alate,
+    // the sound: the DSP's samples, and the outputs for a PT8211 or two sigma-delta pins
+    output wire        snd_stb,
+    output wire signed [15:0] snd_l,
+    output wire signed [15:0] snd_r,
+    output wire        aud_sd_l, aud_sd_r, aud_bck, aud_ws, aud_din,
     output wire        pix_we,
     output wire [7:0]  pix_x,
     output wire [7:0]  pix_line,
@@ -80,8 +89,15 @@ module snes_sys #(
     wire [8:0]  text_data;
     wire [24:0] w_addr;
     wire [7:0]  w_data;
-    wire        s_req, x_req, c_reset;
-    sh_iop #(.FIRMWARE(FIRMWARE), .CLK_HZ(CLK_HZ), .RAM_KB(40)) iop (
+    wire        s_req, s_we, x_req, c_reset;
+    wire [16:0] s_addr;
+    wire [7:0]  s_data;
+    reg  [7:0]  s_q;
+    reg         s_ack;
+    reg         s_dirty;
+    wire [7:0]  mx_q;           // the machine's port's answer
+    wire        mx_ack;
+    sh_iop #(.FIRMWARE(FIRMWARE), .CLK_HZ(CLK_HZ), .RAM_KB(40), .SAW(17)) iop (
         .clk(pclk), .rst(rst),
         .sd_ss(sd_ss), .sd_sck(sd_sck), .sd_mosi(sd_mosi), .sd_miso(sd_miso),
         .text_wr(text_wr), .text_addr(text_addr), .text_data(text_data),
@@ -89,7 +105,7 @@ module snes_sys #(
         .pad1(mpad1), .pad2(mpad2), .reset_key(reset_key), .menu_key(menu_key),
         .pad1_o(), .pad2_o(), .reset_o(c_reset), .x_usb(),
         .mem_ready(ready), .w_req(w_req), .w_addr(w_addr), .w_data(w_data), .w_done(w_done),
-        .s_req(s_req), .s_we(), .s_addr(), .s_data(), .s_q(8'd0), .s_ack(s_req), .s_dirty(1'b0),
+        .s_req(s_req), .s_we(s_we), .s_addr(s_addr), .s_data(s_data), .s_q(s_q), .s_ack(s_ack), .s_dirty(s_dirty),
         .x_req(x_req), .x_reg(), .x_we(), .x_addr(), .x_wdata(), .x_sel(), .x_ack(x_req), .x_rdata(32'd0)
     );
 
@@ -121,10 +137,15 @@ module snes_sys #(
         .clk(pclk), .rst(rst_m), .mce(mce), .pad0(pad0), .pad1(pad1),
         .hirom(hirom), .rom_size(rom_size), .rom_mask(rom_mask), .sram_mask(sram_mask), .sram_en(ram_n != 3'd0),
         .mem_req(m_req), .mem_we(m_we), .mem_addr(m_addr), .mem_d(m_d), .mem_q(mem_q), .mem_rf(m_rf),
+        .x_req(s_req && !rst_m && !s_ack && !mx_ack), .x_we(s_we), .x_addr(25'h40000 + {8'd0, s_addr}), .x_d(s_data), .x_q(mx_q), .x_ack(mx_ack),
         .pix_we(pix_we), .pix_x(pix_x), .pix_line(pix_line), .pix(pix), .frame_start(frame_start),
         .vid_dot(vdot), .vid_line(vline),
         .dbg_cyc(dbg_cyc), .dbg_addr(dbg_addr), .dbg_wr(dbg_wr), .dbg_io(dbg_io), .dbg_data(dbg_data), .dbg_v(), .dbg_h(),
-        .dbg_acyc(), .dbg_aaddr(), .dbg_akind(), .dbg_adata(), .dbg_alate(dbg_alate));
+        .dbg_acyc(), .dbg_aaddr(), .dbg_akind(), .dbg_adata(), .dbg_alate(dbg_alate),
+        .snd_stb(snd_stb), .snd_l(snd_l), .snd_r(snd_r));
+    sh_audio_st #(.CLK_HZ(25200000)) audio (
+        .clk(pclk), .rst(rst_m), .snd_l(snd_l), .snd_r(snd_r), .snd_stb(snd_stb),
+        .sd_l(aud_sd_l), .sd_r(aud_sd_r), .bck(aud_bck), .ws(aud_ws), .din(aud_din));
 
     // ---- main memory: the machine's, or the loader's while it is held ----
     reg  [1:0]  lph;            // the loader's write: 0 none, then three clocks to w_done
@@ -140,13 +161,32 @@ module snes_sys #(
     end
     reg         l_req;
     always @(posedge pclk) l_req <= l_go;
+
+    // the saves' port: while held, a request of its own (its read's byte
+    // MEMLAT clocks on, as the machine's); while running, the machine's
+    reg         h_req;
+    reg  [3:0]  h_who;
+    reg  [24:0] h_addr;
+    always @(posedge pclk) begin
+        h_req <= 1'b0; s_ack <= 1'b0;
+        h_who <= {h_who[2:0], 1'b0};
+        s_dirty <= m_req && m_we && !m_rf && m_addr[24:18] == 7'd1;
+        if (rst) h_who <= 4'd0;
+        else if (rst_m) begin
+            if (s_req && !s_ack && h_who == 4'd0 && !h_req && !l_go && !l_req && lph == 2'd0) begin
+                h_req <= 1'b1; h_addr <= 25'h40000 + {8'd0, s_addr};
+                if (s_we) s_ack <= 1'b1; else h_who[0] <= 1'b1;
+            end
+            if (h_who[2]) begin s_q <= mem_q; s_ack <= 1'b1; end
+        end else if (mx_ack) begin s_q <= mx_q; s_ack <= 1'b1; end
+    end
     // (no select by rst_m: the SDRAM's clock samples these half a pixel
     // clock after they change, and the machine asks for nothing while it
     // is held, so each is chosen by a register of its own)
     sh_sdram2x #(.CAPTURE_NEG(CAPTURE_NEG)) sdram (
         .clk(pclk), .clk2(clk2), .rst(rst), .ready(ready),
-        .req(m_req | l_req), .rf(m_rf), .we(m_req ? m_we : 1'b1),
-        .addr(m_req ? m_addr : w_addr), .d(m_req ? m_d : w_data), .q(mem_q),
+        .req(m_req | l_req | h_req), .rf(m_rf), .we(m_req ? m_we : h_req ? s_we : 1'b1),
+        .addr(m_req ? m_addr : h_req ? h_addr : w_addr), .d(m_req ? m_d : h_req ? s_data : w_data), .q(mem_q),
         .self_ref(rst_m),
         .sd_cke(sd_cke), .sd_cs_n(sd_cs_n), .sd_ras_n(sd_ras_n), .sd_cas_n(sd_cas_n), .sd_we_n(sd_we_n),
         .sd_ba(sd_ba), .sd_a(sd_a), .sd_dm(sd_dm), .sd_dq_o(sd_dq_o), .sd_dq_oe(sd_dq_oe), .sd_dq_i(sd_dq_i));

@@ -67,7 +67,10 @@ static void io_wr(snes_apu_t *p, uint16_t a, uint8_t v)
         break;
     case 0xf2: p->dspaddr = v; break;
     case 0xf3:
-        if (!(p->dspaddr & 0x80)) p->dsp[p->dspaddr] = (p->dspaddr == 0x7c) ? 0 : v;
+        if (!(p->dspaddr & 0x80)) {
+            p->dsp[p->dspaddr] = (p->dspaddr == 0x7c) ? 0 : v;
+            snes_dsp_write(p, p->dspaddr, v);
+        }
         break;
     case 0xf4: case 0xf5: case 0xf6: case 0xf7:
         i = a - 0xf4;
@@ -88,6 +91,7 @@ static uint8_t bus_rd(void *ctx, uint16_t a)
     else if (a >= 0xffc0 && (p->control & 0x80)) v = spc_ipl[a - 0xffc0];
     else v = p->ram[a];
     timers(p, rd);
+    snes_dsp_cycle(p);
     if (p->hook) p->hook(p->hook_ctx, a, 0, v);
     return v;
 }
@@ -98,6 +102,7 @@ static void bus_wr(void *ctx, uint16_t a, uint8_t v)
     if (a >= 0xf0 && a <= 0xff) io_wr(p, a, v);
     p->ram[a] = v;
     timers(p, 3);
+    snes_dsp_cycle(p);
     if (p->hook) p->hook(p->hook_ctx, a, 1, v);
 }
 static void bus_io(void *ctx)
@@ -105,6 +110,7 @@ static void bus_io(void *ctx)
     snes_apu_t *p = (snes_apu_t *)ctx;
     yield(p);
     timers(p, 3);
+    snes_dsp_cycle(p);
     if (p->hook) p->hook(p->hook_ctx, 0, 2, 0);
 }
 
@@ -127,6 +133,7 @@ void snes_apu_reset(snes_apu_t *p)
     memset(p->ram, 0, sizeof p->ram);
     memset(p->in, 0, 4); memset(p->out, 0, 4); memset(p->out_prev, 0, 4); memset(p->out_clk, 0xff, sizeof p->out_clk);
     p->control = 0x80; p->dspaddr = 0; memset(p->dsp, 0, sizeof p->dsp); p->dsp[0x6c] = 0xe0;
+    snes_dsp_reset(p);
     memset(p->target, 0, 3); memset(p->stage2, 0, 3); memset(p->stage3, 0, 3);
     p->div01 = p->div2 = 0; p->acc = 0; p->cycles = 0;
     memset(&p->spc, 0, sizeof p->spc);

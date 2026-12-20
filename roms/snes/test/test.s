@@ -10,11 +10,22 @@
 ;     decimal arithmetic, VRAM written and read back by DMA, and the
 ;     sound processor: a program loaded into it by the boot protocol,
 ;     its multiplier, divider and ports
-;   - that program's count of its timer 0 (1 kHz), as it reports it
+;   - that program's count of its timer 0 (1 kHz), as it reports it,
+;     and the envelope of the first of the three voices it plays
 ;   - a band of stripes waving sideways, a line at a time (HDMA on
-;     BG2's horizontal scroll)
+;     BG2's horizontal scroll), on the sub screen: it shows only
+;     between dots 64 and 191 (window 1 as the colour window), added
+;     to the main screen there; every 32 frames the maths changes
+;     (add, add and halve, subtract, subtract and halve), and every
+;     128 the clip to black (never, outside, inside, always); a blue
+;     fixed colour where the sub screen is empty
+;   - the sprites hidden from dot 200 on (window 2, the main screen's
+;     sprite window)
 ;   - four sprites bouncing, one of them 16x16 (OAM by DMA, sprites)
 ;   - both pads' buttons, as the automatic reading has them
+;   - how many times it has started, counted in its battery RAM (2 KB
+;     at 700000h): the count goes up by one each start if the RAM is
+;     kept (saves)
 ;
 ; Written for mach65 from the published register descriptions
 ; (SNESDEV). Lone Dynamics Open License.
@@ -37,7 +48,17 @@ VMAIN    = $2115
 VMADDL   = $2116
 VMDATAL  = $2118
 CGADD    = $2121
+WOBJSEL  = $2125
+WH0      = $2126
+WH1      = $2127
+WH2      = $2128
+WH3      = $2129
 TM       = $212C
+TS       = $212D
+TMW      = $212E
+CGWSEL   = $2130
+CGADSUB  = $2131
+COLDATA  = $2132
 RDVRAML  = $2139
 WMDATA   = $2180
 WMADDL   = $2181
@@ -83,6 +104,7 @@ spry:    .res 8
 sprdx:   .res 8
 sprdy:   .res 8
 wave:    .res 1
+boots:   .res 1
 
 .segment "CODE"
 reset:  sei
@@ -246,8 +268,29 @@ fast:
         lda #$03
         sta BG1VOFS
         sta BG2VOFS
-        lda #$13
+        lda #$11                ; main screen: BG1 and the sprites
         sta TM
+        lda #$02                ; sub screen: BG2
+        sta TS
+        lda #64                 ; window 1: dots 64-191
+        sta WH0
+        lda #191
+        sta WH1
+        lda #200                ; window 2: dots 200-255
+        sta WH2
+        lda #255
+        sta WH3
+        lda #$28                ; sprites: window 2; colours: window 1
+        sta WOBJSEL
+        lda #$10                ; sprites hidden in their window
+        sta TMW
+        lda #$88                ; the fixed colour: blue 8
+        sta COLDATA
+        jsr maths
+        lda f:$700000           ; the start count, kept in the battery RAM
+        inc a
+        sta f:$700000
+        sta boots
 
         ; HDMA on channel 1: BG2's horizontal scroll, two writes a line
         lda #$02
@@ -471,35 +514,11 @@ apucheck:
 :       lda #1                  ; Z clear: it never did
         rts
 
-; the program for the sound processor, at 0200h (its own instructions)
+; the program for the sound processor, at 0200h: tools/mkspctest.py
+; makes it (the checks' answers, then three voices playing, then its
+; timer and voice 0's envelope reported in the ports)
 spcprog:
-        .byte $8D, $0C          ; MOV Y,#12
-        .byte $E8, $0D          ; MOV A,#13
-        .byte $CF               ; MUL YA
-        .byte $C4, $F5          ; MOV F5h,A: port 1
-        .byte $8D, $12          ; MOV Y,#12h
-        .byte $E8, $34          ; MOV A,#34h
-        .byte $CD, $56          ; MOV X,#56h
-        .byte $9E               ; DIV YA,X
-        .byte $C4, $F6          ; MOV F6h,A: port 2
-        .byte $CB, $F7          ; MOV F7h,Y: port 3
-        .byte $8F, $08, $FA     ; MOV FAh,#8: timer 0 every 8 x 125 us
-        .byte $8F, $81, $F1     ; MOV F1h,#81h: timer 0 on, the boot program still there
-        .byte $8F, $00, $10     ; MOV 10h,#0: the count
-        .byte $8F, $00, $11     ; MOV 11h,#0
-        .byte $8F, $5A, $F4     ; MOV F4h,#5Ah: done
-        .byte $78, $A5, $F4     ; wait: CMP F4h,#A5h
-        .byte $D0, $FB          ; BNE wait
-        .byte $E4, $FD          ; loop: MOV A,FDh: timer 0's count, cleared by the read
-        .byte $60               ; CLRC
-        .byte $84, $10          ; ADC A,10h
-        .byte $C4, $10          ; MOV 10h,A
-        .byte $E8, $00          ; MOV A,#0
-        .byte $84, $11          ; ADC A,11h
-        .byte $C4, $11          ; MOV 11h,A
-        .byte $FA, $10, $F6     ; MOV F6h,10h
-        .byte $FA, $11, $F7     ; MOV F7h,11h
-        .byte $2F, $EB          ; BRA loop
+        .incbin "snes-spc.bin"
 spcprog_end:
 
 ; every word of 7E:2000-7FFF:FFFF its own address (and bank), then checked
@@ -605,6 +624,7 @@ nmi:    rep #$30
 
         jsr draw
         jsr move
+        jsr maths
 
         rep #$30
         .a16
@@ -615,6 +635,29 @@ nmi:    rep #$30
         plx
         pla
         rti
+
+; ---- the colour maths for this frame ----
+        .a8
+        .i16
+maths:  lda frame               ; bits 5-6: subtract, halve
+        asl a
+        and #$C0
+        ora #$31                ; on BG1, the sprites (palettes 4-7), the backdrop
+        sta CGADSUB
+        lda frame               ; bits 7-8: the clip to black
+        rol a
+        lda frame + 1
+        rol a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        asl a
+        and #$C0
+        ora #$12                ; maths inside the colour window; the sub screen
+        sta CGWSEL
+        rts
 
 irq:    sep #$20
         .a8
@@ -637,6 +680,12 @@ draw:   ldx #.loword(t_title)
         lda frame + 1
         jsr hex
         lda frame
+        jsr hex
+        ldx #.loword(t_boot)
+        ldy #3 * 32 + 21
+        jsr print
+        lda boots
+        ldy #3 * 32 + 26
         jsr hex
         ldx #.loword(t_irq)
         ldy #4 * 32 + 2
@@ -710,6 +759,13 @@ draw:   ldx #.loword(t_title)
         ldy #13 * 32 + 15
         jsr hex
         lda $2142
+        jsr hex
+        ; voice 0's envelope, as the sound processor reads it from the DSP
+        ldx #.loword(t_senv)
+        ldy #13 * 32 + 21
+        jsr print
+        lda $2141
+        ldy #13 * 32 + 25
         jsr hex
         ; the pads
         ldx #.loword(t_pad1)
@@ -882,6 +938,8 @@ t_dec:     .byte "DECIMAL", 0
 t_vram:    .byte "VRAM DMA", 0
 t_snd:     .byte "SOUND CPU", 0
 t_stim:    .byte "SOUND TIMER", 0
+t_senv:    .byte "ENV", 0
+t_boot:    .byte "BOOT", 0
 checknames: .word t_mul, t_div, t_wram, t_port, t_dec, t_vram, t_snd
 hexdigits: .byte "0123456789ABCDEF"
 btnletters: .byte "BYsSUDLRAXLR"
@@ -926,9 +984,9 @@ objtiles_end:
 .segment "HEADER"
            .byte "MACH65 SNES TEST     "   ; 21 bytes
            .byte $20                       ; LoROM, slow
-           .byte $00                       ; ROM only
+           .byte $02                       ; ROM, RAM and a battery
            .byte $05                       ; 32 KB
-           .byte $00                       ; no SRAM
+           .byte $01                       ; 2 KB of RAM
            .byte $01, $00, $00             ; region, maker, version
            .word $FFFF, $0000              ; checksum's complement, checksum: tools/snesck.py fills them
 

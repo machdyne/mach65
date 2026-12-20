@@ -45,7 +45,8 @@
 module sh_iop #(
     parameter FIRMWARE = "build/fw/iop.hex",
     parameter CLK_HZ = 25193651,
-    parameter RAM_KB = 64           // the processor's memory (the stack starts at its top)
+    parameter RAM_KB = 64,          // the processor's memory (the stack starts at its top)
+    parameter SAW = 13              // the kept memory's address bits (NES 8 KB; SNES up to 128 KB)
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -81,7 +82,7 @@ module sh_iop #(
     // the machine's memory that is kept (rtl/nes/nes.v's `sav_` port)
     output reg         s_req,
     output reg         s_we,
-    output reg  [12:0] s_addr,
+    output reg  [SAW-1:0] s_addr,
     output reg  [7:0]  s_data,
     input  wire [7:0]  s_q,
     input  wire        s_ack,
@@ -183,12 +184,12 @@ module sh_iop #(
         if (msdiv == MS_CLKS[15:0] - 16'd1) begin msdiv <= 16'd0; ms <= ms + 32'd1; end
         else msdiv <= msdiv + 16'd1;
         if (w_req && w_done) begin w_req <= 1'b0; w_addr <= w_addr + 25'd1; io_ack <= 1'b1; end
-        if (s_req && s_ack) begin s_req <= 1'b0; s_addr <= s_addr + 13'd1; io_ack <= 1'b1; end
+        if (s_req && s_ack) begin s_req <= 1'b0; s_addr <= s_addr + 1'b1; io_ack <= 1'b1; end
         if (s_dirty) dirty <= 1'b1;
         if (rst) begin
             off <= 1'b1; show_text <= 1'b1; led <= 1'b0; cart <= 32'd0;
             w_req <= 1'b0; w_addr <= 25'd0; w_data <= 8'd0; msdiv <= 16'd0; ms <= 32'd0; io_ack <= 1'b0;
-            s_req <= 1'b0; s_we <= 1'b0; s_addr <= 13'd0; s_data <= 8'd0; dirty <= 1'b0; fw_pads <= 18'd0;
+            s_req <= 1'b0; s_we <= 1'b0; s_addr <= 0; s_data <= 8'd0; dirty <= 1'b0; fw_pads <= 18'd0;
         end else if (io_req && !w_req && !s_req) begin
             if (we && is_ldata) begin
                 if (!w_done) begin w_req <= 1'b1; w_data <= dat_o[7:0]; end
@@ -200,7 +201,7 @@ module sh_iop #(
                     6'h02: begin off <= dat_o[0]; show_text <= dat_o[1]; led <= dat_o[2]; end
                     6'h04: cart <= dat_o;
                     6'h05: w_addr <= dat_o[24:0];
-                    6'h07: s_addr <= dat_o[12:0];
+                    6'h07: s_addr <= dat_o[SAW-1:0];
                     6'h0a: fw_pads <= dat_o[17:0];
                     default: ;
                 endcase

@@ -5,10 +5,21 @@
  * So far: backgrounds in modes 0 to 4 (2, 4 and 8 bits a pixel, 8x8
  * and 16x16 tiles, every map size, scrolling, flips, both priorities,
  * mode 1's BG3 in front), sprites (all sizes, 32 on a line and 34
- * slivers of 8, flips, priorities), the main screen's layer switches,
- * brightness and forced blank. Not yet: the sub screen and colour
- * maths, windows, mosaic, offset-per-tile (modes 2, 4, 6), modes 5 to
- * 7, high resolution, interlace, direct colour.
+ * slivers of 8, flips, priorities), the main and sub screens, the
+ * two windows and the colour window, colour maths (adding or
+ * subtracting the sub screen or the fixed colour, halving, the
+ * clip to black), brightness and forced blank. Not yet: mosaic,
+ * offset-per-tile (modes 2, 4, 6), modes 5 to 7, high resolution,
+ * interlace, direct colour.
+ *
+ * Colour maths as made here: the main screen's dot is clipped to black
+ * where CGWSEL's bits 7-6 say (by the colour window); where bits 5-4
+ * allow it and CGADSUB has the main dot's layer (sprites: palettes 4-7
+ * only), the sub screen's dot (or, with CGWSEL bit 1 clear, or where
+ * the sub screen shows only its backdrop, the fixed colour) is added
+ * or subtracted, a component at a time; halved if CGADSUB bit 6 says,
+ * but not against the fixed colour in place of a backdrop, nor on a
+ * dot clipped to black; then held to 0-31.
  *
  * A line is made all at once, at h = 88 of its own line, from the
  * registers as they are then (snes.c); until h = 1096 the memories
@@ -182,6 +193,25 @@ static const uint8_t order1[] = { 4+3, 0|8, 1|8, 4+2, 0, 1, 4+1, 2|8, 4+0, 2, 0x
 static const uint8_t order1h[] = { 2|8, 4+3, 0|8, 1|8, 4+2, 0, 1, 4+1, 4+0, 2, 0xff };
 static const uint8_t order2[] = { 4+3, 0|8, 4+2, 1|8, 4+1, 0, 4+0, 1, 0xff };
 
+/* a window's answer at dot x for layer n (0-3 BG1-4, 4 sprites, 5 the colour window) */
+static int window(const snes_ppu_t *p, int n, int x)
+{
+    int sel = (p->wsel[n >> 1] >> ((n & 1) * 4)) & 15;
+    int lg = n < 4 ? (p->wbglog >> (n * 2)) & 3 : (p->wobjlog >> ((n - 4) * 2)) & 3;
+    int w1 = ((x >= p->wh[0] && x <= p->wh[1]) ^ (sel & 1)) & 1;
+    int w2 = ((x >= p->wh[2] && x <= p->wh[3]) ^ ((sel >> 2) & 1)) & 1;
+    int e1 = (sel >> 1) & 1, e2 = (sel >> 3) & 1;
+    if (!e1 && !e2) return 0;
+    if (!e2) return w1;
+    if (!e1) return w2;
+    switch (lg) {
+    case 0: return w1 | w2;
+    case 1: return w1 & w2;
+    case 2: return w1 ^ w2;
+    }
+    return !(w1 ^ w2);
+}
+
 /* one background's line: colour index (0 transparent) and priority */
 static void bg_line(snes_t *s, int n, int bpp, int V, uint8_t *pix, uint8_t *pri)
 {
@@ -285,21 +315,42 @@ void snes_ppu_line(snes_t *s, int V)
     p->drawing = !(p->inidisp & 0x80);
     if (!p->drawing) { memset(out, 0, 256 * 2); if (s->hook_line) s->hook_line(s->hook_ctx, V, out); return; }
     for (n = 0; n < 4; n++) {
-        if (bpp_of[mode][n] && (p->tm & (1 << n))) bg_line(s, n, bpp_of[mode][n], V, bp[n], bq[n]);
+        if (bpp_of[mode][n] && ((p->tm | p->ts) & (1 << n))) bg_line(s, n, bpp_of[mode][n], V, bp[n], bq[n]);
         else memset(bp[n], 0, 256);
     }
-    if (p->tm & 0x10) obj_line(s, V, op, oq);
-    else memset(op, 0, 256);
+    obj_line(s, V, op, oq);      /* found whether shown or not (the gateware's search runs always) */
     ord = mode == 0 ? order0 : mode == 1 ? ((p->bgmode & 8) ? order1h : order1) : order2;
     for (x = 0; x < 256; x++) {
-        int idx = 0, k;
+        int idx[2] = { 0, 0 }, lay[2] = { 5, 5 }, k, scr, cw = window(p, 5, x), clip, math, l;
         uint16_t c;
-        for (k = 0; ord[k] != 0xff; k++) {
-            int l = ord[k] & 7;
-            if (l >= 4) { if (op[x] && oq[x] == l - 4) { idx = op[x]; break; } }
-            else if (bp[l][x] && bq[l][x] == (ord[k] >> 3)) { idx = bp[l][x]; break; }
+        for (scr = 0; scr < 2; scr++) {
+            uint8_t on = scr ? p->ts : p->tm, wm = scr ? p->tsw : p->tmw;
+            for (k = 0; ord[k] != 0xff; k++) {
+                l = ord[k] & 7;
+                if (!(on & (1 << (l >= 4 ? 4 : l)))) continue;
+                if ((wm & (1 << (l >= 4 ? 4 : l))) && window(p, l >= 4 ? 4 : l, x)) continue;
+                if (l >= 4) { if (op[x] && oq[x] == l - 4) { idx[scr] = op[x]; lay[scr] = 4; break; } }
+                else if (bp[l][x] && bq[l][x] == (ord[k] >> 3)) { idx[scr] = bp[l][x]; lay[scr] = l; break; }
+            }
         }
-        c = p->cgram[idx];
+        switch (p->cgwsel >> 6) { case 0: clip = 0; break; case 1: clip = !cw; break; case 2: clip = cw; break; default: clip = 1; }
+        switch ((p->cgwsel >> 4) & 3) { case 0: math = 1; break; case 1: math = cw; break; case 2: math = !cw; break; default: math = 0; }
+        math = math && ((p->cgadsub >> lay[0]) & 1) && (lay[0] != 4 || (idx[0] & 0x40));
+        c = clip ? 0 : p->cgram[idx[0]];
+        if (math) {
+            int fixed = !(p->cgwsel & 2) || lay[1] == 5;
+            uint16_t o = fixed ? p->coldata : p->cgram[idx[1]];
+            int half = (p->cgadsub & 0x40) && !clip && !(lay[1] == 5 && (p->cgwsel & 2)), sh;
+            uint16_t r = 0;
+            for (sh = 0; sh < 15; sh += 5) {
+                int a = (c >> sh) & 31, b = (o >> sh) & 31, t = (p->cgadsub & 0x80) ? a - b : a + b;
+                if (half) t >>= 1;
+                if (t < 0) t = 0;
+                if (t > 31) t = 31;
+                r |= (uint16_t)(t << sh);
+            }
+            c = r;
+        }
         if (bright != 15) {
             int r = c & 31, g = (c >> 5) & 31, b = (c >> 10) & 31;
             r = r * (bright + 1) >> 4; g = g * (bright + 1) >> 4; b = b * (bright + 1) >> 4;

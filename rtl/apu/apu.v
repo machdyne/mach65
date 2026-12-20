@@ -2,16 +2,21 @@
  * mach65 -- the SNES's sound unit in gateware, as model/snes_apu.c has
  * it: the SPC700 (spc700.v), its registers at F0h-FFh (the timers, the
  * four ports, the DSP's address and data), our boot program at FFC0h
- * (tools/mkipl.py), and its 64 KB of RAM in main memory. The DSP is,
- * for now, only its 128 registers.
+ * (tools/mkipl.py), the DSP (dsp.v), and its 64 KB of RAM in main
+ * memory.
  *
  * Time: a cycle of the sound processor ends (`ce`) at the master clock
  * at which an accumulator, 5632 added every master clock, reaches
- * 118125: 1.024 MHz. Its read or write happens then. A read of RAM is
- * asked for as soon as the core shows the cycle (a few clocks after
- * the cycle before ended) and its byte is held for `ce`, some twenty
- * clocks later; a write is made in the same way. `late` says a read's
- * byte was not there by `ce` (the bench counts them; none should be).
+ * 118125: 1.024 MHz. Its read or write happens then.
+ *
+ * RAM: the processor's read or write and the DSP's (two at most a
+ * cycle) go out in order through a queue of four: the DSP's for a
+ * cycle the clock after it ends, then the processor's for the next
+ * as soon as the core shows it. Main memory takes one when it can
+ * (`mgrant`) and answers reads in order (`mrv`, the byte on `mq`). A
+ * processor's read is held for its `ce`, some twenty clocks later.
+ * `late` says something was not there in time (the bench counts them;
+ * none should be).
  *
  * The main processor's side: `cwr` writes port `cwa` (2140h-2143h) in
  * the clock of the access; `cout` holds the four bytes it reads, as
@@ -19,7 +24,7 @@
  * same clock is seen in the next).
  *
  * Sources: SNESDEV (the S-SMP's registers, timers and ports; the boot
- * protocol), SST-SPC through spc700.v.
+ * protocol), SST-SPC through spc700.v; the DSP: dsp.v.
  */
 `default_nettype none
 module apu #(
@@ -33,14 +38,20 @@ module apu #(
     input  wire [1:0]  cwa,
     input  wire [7:0]  cwd,
     output wire [31:0] cout,
-    // main memory: `mreq` held until `mack` (a read's byte on `mq` then)
-    output reg         mreq,
-    output reg         mwe,
+    // main memory: the queue's head on mreq..md, taken with `mgrant`;
+    // a read's byte on `mq` with `mrv`, in order
+    output wire        mreq,
+    output wire        mwe,
     output wire [24:0] maddr,
-    output reg  [7:0]  md,
-    input  wire        mack,
+    output wire [7:0]  md,
+    input  wire        mgrant,
+    input  wire        mrv,
     input  wire [7:0]  mq,
-    output reg         late,
+    output wire        late,
+    // the sound, 32,000 samples a second
+    output wire        snd_stb,
+    output wire signed [15:0] snd_l,
+    output wire signed [15:0] snd_r,
     // for the bench: each cycle, at its end
     output reg         dbg_cyc,
     output reg  [15:0] dbg_addr,
@@ -70,8 +81,6 @@ module apu #(
     reg  [7:0]  pin [0:3];          // from the main processor
     reg  [7:0]  pout [0:3];         // to it
     reg  [7:0]  control, dspaddr;
-    reg  [7:0]  dsp [0:127];        // zero from power-on (the reset button leaves them)
-    initial for (i = 0; i < 128; i = i + 1) dsp[i] = 8'd0;
     reg  [7:0]  target [0:2], stage2 [0:2];
     reg  [3:0]  stage3 [0:2];
     reg  [6:0]  div01;
@@ -85,7 +94,7 @@ module apu #(
     always @* begin
         case (a[3:0])
         4'h2: io_q = dspaddr;
-        4'h3: io_q = dsp[dspaddr[6:0]];
+        4'h3: io_q = dsp_q;
         4'h4, 4'h5, 4'h6, 4'h7: io_q = pin[a[1:0]];
         4'hd: io_q = {4'd0, stage3[0]};
         4'he: io_q = {4'd0, stage3[1]};
@@ -94,12 +103,40 @@ module apu #(
         endcase
     end
 
-    // ---- RAM in main memory ----
-    reg         issued, got;
+    // ---- the DSP ----
+    reg         ev;             // the clock after a cycle's end
+    wire [7:0]  dsp_q;
+    wire [1:0]  d_n;
+    wire        d0_we, d1_we, d_late;
+    wire [15:0] d0_a, d1_a;
+    wire [7:0]  d0_d, d1_d;
+    reg         d_rv;
+    dsp dsp (
+        .clk(clk), .rst(rst), .ce(ce), .ev(ev),
+        .rwe(ce && kind == 2'd1 && io && a[3:0] == 4'h3 && !dspaddr[7]), .ra(dspaddr[6:0]), .rd(dout), .rq_reg(dsp_q),
+        .rq_n(d_n), .rq0_we(d0_we), .rq1_we(d1_we), .rq0_a(d0_a), .rq1_a(d1_a), .rq0_d(d0_d), .rq1_d(d1_d),
+        .rv(d_rv), .rvd(mq), .late(d_late),
+        .snd_stb(snd_stb), .snd_l(snd_l), .snd_r(snd_r));
+
+    // ---- RAM in main memory: the queue ----
+    reg         issued, got, q_late;
     reg  [7:0]  rq;
-    assign maddr = BASE + {9'd0, a};
     wire        rdram = ram || (io && (a[3:0] == 4'h8 || a[3:0] == 4'h9));     // F8h, F9h: RAM
     wire        want = ready && !issued && (kind == 2'd1 || (kind == 2'd0 && rdram));
+    reg         f_we [0:3], f_dsp [0:3];
+    reg  [15:0] f_a [0:3];
+    reg  [7:0]  f_d [0:3];
+    reg  [1:0]  f_head, f_tail;
+    reg  [2:0]  f_n;
+    reg         t_dsp [0:3];    // the reads gone out, in order: the DSP's?
+    reg  [1:0]  t_head, t_tail;
+    assign mreq = f_n != 3'd0;
+    assign mwe = f_we[f_head];
+    assign maddr = BASE + {9'd0, f_a[f_head]};
+    assign md = f_d[f_head];
+    assign late = q_late || d_late;
+    wire [2:0]  pushes = {1'b0, d_n} + {2'd0, want};
+    always @* d_rv = mrv && t_dsp[t_head];
 
     always @* begin
         if (kind == 2'd0 && io && (a[3:0] == 4'h8 || a[3:0] == 4'h9)) din = rq;   // F8h, F9h: RAM
@@ -118,23 +155,36 @@ module apu #(
 
     always @(posedge clk) begin
         dbg_cyc <= 1'b0;
-        if (mreq && mack) begin
-            mreq <= 1'b0;
-            if (!mwe) begin rq <= mq; got <= 1'b1; end
-        end else if (want) begin
-            mreq <= 1'b1; mwe <= (kind == 2'd1); md <= dout; issued <= 1'b1; got <= 1'b0;
+        ev <= ce;
+        // the queue: the DSP's first, then the processor's
+        if (d_n != 2'd0) begin f_we[f_tail] <= d0_we; f_a[f_tail] <= d0_a; f_d[f_tail] <= d0_d; f_dsp[f_tail] <= 1'b1; end
+        if (d_n == 2'd2) begin f_we[f_tail + 2'd1] <= d1_we; f_a[f_tail + 2'd1] <= d1_a; f_d[f_tail + 2'd1] <= d1_d; f_dsp[f_tail + 2'd1] <= 1'b1; end
+        if (want) begin
+            f_we[f_tail + d_n] <= (kind == 2'd1); f_a[f_tail + d_n] <= a; f_d[f_tail + d_n] <= dout; f_dsp[f_tail + d_n] <= 1'b0;
+            issued <= 1'b1; got <= 1'b0;
+        end
+        f_tail <= f_tail + pushes[1:0];
+        f_n <= f_n + pushes - {2'd0, mgrant};
+        if (f_n + pushes - {2'd0, mgrant} > 3'd4) q_late <= 1'b1;
+        if (mgrant) begin
+            f_head <= f_head + 2'd1;
+            if (!f_we[f_head]) begin t_dsp[t_tail] <= f_dsp[f_head]; t_tail <= t_tail + 2'd1; end
+        end
+        if (mrv) begin
+            t_head <= t_head + 2'd1;
+            if (!t_dsp[t_head]) begin rq <= mq; got <= 1'b1; end
         end
         if (rst) begin
-            acc <= 17'd0; mreq <= 1'b0; issued <= 1'b0; got <= 1'b0; late <= 1'b0;
+            acc <= 17'd0; issued <= 1'b0; got <= 1'b0; q_late <= 1'b0; ev <= 1'b0;
+            f_head <= 2'd0; f_tail <= 2'd0; f_n <= 3'd0; t_head <= 2'd0; t_tail <= 2'd0;
             control <= 8'h80; dspaddr <= 8'd0; div01 <= 7'd0; div2 <= 4'd0;
             for (i = 0; i < 4; i = i + 1) begin pin[i] <= 8'd0; pout[i] <= 8'd0; end
-            dsp[7'h6c] <= 8'he0;           // FLG: reset, muted, no echo writes
             for (i = 0; i < 3; i = i + 1) begin target[i] <= 8'd0; stage2[i] <= 8'd0; stage3[i] <= 4'd0; end
         end else begin
             if (mce) acc <= ce ? acc_s[16:0] - DIV : acc_s[16:0];
             if (ce) begin
                 issued <= 1'b0;
-                if (kind == 2'd0 && rdram && !got) late <= 1'b1;
+                if (kind == 2'd0 && rdram && !got) q_late <= 1'b1;
                 dbg_cyc <= 1'b1; dbg_kind <= kind; dbg_addr <= (kind == 2'd2) ? 16'd0 : a;
                 dbg_data <= (kind == 2'd0) ? din : (kind == 2'd1) ? dout : 8'd0;
                 // the registers' writes
@@ -145,7 +195,6 @@ module apu #(
                         control <= dout;
                     end
                     4'h2: dspaddr <= dout;
-                    4'h3: if (!dspaddr[7]) dsp[dspaddr[6:0]] <= (dspaddr[6:0] == 7'h7c) ? 8'd0 : dout;
                     4'h4, 4'h5, 4'h6, 4'h7: pout[a[1:0]] <= dout;
                     4'ha: target[0] <= dout;
                     4'hb: target[1] <= dout;

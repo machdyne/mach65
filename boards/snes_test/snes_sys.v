@@ -27,7 +27,12 @@ module snes_sys #(
     output wire [8:0]  vid_dot,
     output wire [8:0]  vid_line,
     output wire        dbg_mce,
-    output wire        dbg_alate,       // the sound unit's RAM answered late
+    output wire        dbg_alate,
+    // the sound: the DSP's samples, and the outputs for a PT8211 or two sigma-delta pins
+    output wire        snd_stb,
+    output wire signed [15:0] snd_l,
+    output wire signed [15:0] snd_r,
+    output wire        aud_sd_l, aud_sd_r, aud_bck, aud_ws, aud_din,       // the sound unit's RAM answered late
     output wire        dbg_cyc,
     output wire [23:0] dbg_addr,
     output wire        dbg_wr,
@@ -53,12 +58,17 @@ module snes_sys #(
     wire [7:0]  mem_d, mem_q;
     snes #(.MEMLAT(3)) m (
         .clk(pclk), .rst(rst_m), .mce(mce), .pad0(pad0), .pad1(pad1),
-        .hirom(1'b0), .rom_size(25'd32768), .rom_mask(25'h7fff), .sram_mask(17'd0), .sram_en(1'b0),
+        .hirom(1'b0), .rom_size(25'd32768), .rom_mask(25'h7fff), .sram_mask(17'd2047), .sram_en(1'b1),     // the cartridge's 2 KB of RAM (kept nowhere here)
         .mem_req(mem_req), .mem_we(mem_we), .mem_addr(mem_addr), .mem_d(mem_d), .mem_q(mem_q), .mem_rf(mem_rf),
+        .x_req(1'b0), .x_we(1'b0), .x_addr(25'd0), .x_d(8'd0), .x_q(), .x_ack(),
         .pix_we(pix_we), .pix_x(pix_x), .pix_line(pix_line), .pix(pix), .frame_start(frame_start),
         .vid_dot(vid_dot), .vid_line(vid_line),
         .dbg_cyc(dbg_cyc), .dbg_addr(dbg_addr), .dbg_wr(dbg_wr), .dbg_io(dbg_io), .dbg_data(dbg_data), .dbg_v(), .dbg_h(),
-        .dbg_acyc(), .dbg_aaddr(), .dbg_akind(), .dbg_adata(), .dbg_alate(dbg_alate));
+        .dbg_acyc(), .dbg_aaddr(), .dbg_akind(), .dbg_adata(), .dbg_alate(dbg_alate),
+        .snd_stb(snd_stb), .snd_l(snd_l), .snd_r(snd_r));
+    sh_audio_st #(.CLK_HZ(25200000)) audio (
+        .clk(pclk), .rst(rst_m), .snd_l(snd_l), .snd_r(snd_r), .snd_stb(snd_stb),
+        .sd_l(aud_sd_l), .sd_r(aud_sd_r), .bck(aud_bck), .ws(aud_ws), .din(aud_din));
 
     // the ROM's byte is there the clock after the request and held: in
     // time for the machine, which takes it three clocks after

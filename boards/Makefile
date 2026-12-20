@@ -101,8 +101,8 @@ nes-game:
 .PHONY: nes nes-test nes-game a2600 snes-test snes
 
 # The SNES itself: the menu and images from the card (boards/snes). Boards with SDRAM.
-SNESSYS_SRC := boards/snes/top.v boards/snes/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v rtl/apu/apu.v rtl/apu/spc700.v \
-       shell/rtl/sh_dotclk.v shell/rtl/sh_video15.v shell/rtl/sh_pll_ecp5.v shell/rtl/sh_pad_snes.v shell/rtl/sh_pad.v shell/rtl/sh_sdram2x.v \
+SNESSYS_SRC := boards/snes/top.v boards/snes/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v rtl/apu/apu.v rtl/apu/dsp.v rtl/apu/spc700.v \
+       shell/rtl/sh_dotclk.v shell/rtl/sh_video15.v shell/rtl/sh_pll_ecp5.v shell/rtl/sh_pad_snes.v shell/rtl/sh_pad.v shell/rtl/sh_sdram2x.v shell/rtl/sh_audio_st.v \
        shell/rtl/sh_iop.v shell/rtl/sh_text.v shell/ext/mach86/m86_dvi.v shell/ext/usb_hid_host/usb_hid_host.v shell/ext/usb_hid_host/usb_hid_host_rom.v \
        shell/ext/zeitlos/zeitlos32.v shell/ext/zeitlos/zeitlos32_alu.v shell/ext/zeitlos/zeitlos32_decode.v \
        shell/ext/zeitlos/zeitlos32_lsu.v shell/ext/zeitlos/zeitlos32_muldiv.v shell/ext/zeitlos/zeitlos32_cexp.v shell/ext/zeitlos/spim.v
@@ -118,8 +118,8 @@ snes:
 	cd $(ROOT) && python3 tools/pnrsum.py $(B)/snes-$(SV).pnr.log
 
 # The SNES test (boards/snes_test): boards with SDRAM.
-SNES_SRC := boards/snes_test/top.v boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v rtl/apu/apu.v rtl/apu/spc700.v \
-       shell/rtl/sh_dotclk.v shell/rtl/sh_video15.v shell/rtl/sh_pll_ecp5.v shell/rtl/sh_pad_snes.v shell/rtl/sh_sdram2x.v \
+SNES_SRC := boards/snes_test/top.v boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/cpu/m816/m816.v rtl/apu/apu.v rtl/apu/dsp.v rtl/apu/spc700.v \
+       shell/rtl/sh_dotclk.v shell/rtl/sh_video15.v shell/rtl/sh_pll_ecp5.v shell/rtl/sh_pad_snes.v shell/rtl/sh_sdram2x.v shell/rtl/sh_audio_st.v \
        shell/ext/mach86/m86_dvi.v shell/ext/usb_hid_host/usb_hid_host.v shell/ext/usb_hid_host/usb_hid_host_rom.v
 SPARAMS_a :=
 SPARAMS_b := -set CAPTURE_NEG 0

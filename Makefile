@@ -38,7 +38,7 @@ help:
 	@echo "make roms         our test cartridges and Maus Run (needs cc65)"
 	@echo "make -C boards nes-test BOARD=lakritz|mozart_ml2    bitstreams"
 
-check: check-docs check-model check-m65 check-model816 check-m816 check-spc check-snes check-testroms check-nes check-maps check-eeprom check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
+check: check-docs check-model check-m65 check-model816 check-m816 check-spc check-snes check-snes-save check-testroms check-nes check-maps check-eeprom check-mausrun check-sys check-pad check-mem check-fatw check-catalog check-iop check-save check-ddr3 check-usb check-settings check-a2600 check-zeitlos32 check-gate check-gate-a2600
 	@echo "all passed"
 
 check-docs:
@@ -91,6 +91,8 @@ build/vecspc: sim/vecspc.c model/spc700.c model/spc700.h
 rtl/apu/spc700_uc.vh: tools/spcuc.py
 	python3 tools/spcuc.py $@
 # our boot program for the sound processor (kept in the repository, as the microcode is)
+model/snes_gauss.h rtl/apu/dsp_gauss.vh: tools/mkgauss.py
+	python3 tools/mkgauss.py model/snes_gauss.h rtl/apu/dsp_gauss.vh
 model/spc_ipl.h rtl/apu/spc_ipl.vh: tools/mkipl.py
 	python3 tools/mkipl.py model/spc_ipl.h rtl/apu/spc_ipl.vh
 build/vspc/spc700_vec: rtl/apu/spc700.v rtl/apu/spc700_uc.vh sim/spc700_vec.cpp
@@ -137,7 +139,10 @@ build/roms/nes-test-prg.hex: build/roms/mach65-test.nes tools/nes2hex.py
 build/roms/snes-bg.bin: tools/mksnesfont.py roms/common/font8x8.mem
 	@mkdir -p build/roms
 	python3 tools/mksnesfont.py roms/common/font8x8.mem build/roms/snes-bg.bin build/roms/snes-obj.bin
-build/roms/mach65-snes-test.sfc: roms/snes/test/test.s roms/snes/test/lorom.cfg build/roms/snes-bg.bin tools/snesck.py
+build/roms/snes-spc.bin: tools/mkspctest.py
+	@mkdir -p build/roms
+	python3 tools/mkspctest.py $@
+build/roms/mach65-snes-test.sfc: roms/snes/test/test.s roms/snes/test/lorom.cfg build/roms/snes-bg.bin build/roms/snes-spc.bin tools/snesck.py
 	$(CA65) -o build/roms/snes-test.o --bin-include-dir build/roms roms/snes/test/test.s
 	$(LD65) -C roms/snes/test/lorom.cfg -o $@ build/roms/snes-test.o
 	python3 tools/snesck.py $@
@@ -145,25 +150,25 @@ build/roms/mach65-snes-test.hex: build/roms/mach65-snes-test.sfc
 	python3 -c "import sys; d = open(sys.argv[1], 'rb').read(); open(sys.argv[2], 'w').write(''.join('%02x\\n' % b for b in d))" $< $@
 
 # ---- the SNES ----
-SNES_RTL := rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/spc700.v rtl/apu/spc700_uc.vh rtl/apu/spc_ipl.vh $(M816_SRC)
-SNES_MODEL := model/snes.c model/snes_ppu.c model/snes.h model/m816.c model/m816.h model/snes_apu.c model/snes_apu.h model/spc700.c model/spc700.h model/spc_ipl.h
+SNES_RTL := rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/dsp.v rtl/apu/spc700.v rtl/apu/spc700_uc.vh rtl/apu/spc_ipl.vh rtl/apu/dsp_gauss.vh $(M816_SRC)
+SNES_MODEL := model/snes.c model/snes_ppu.c model/snes.h model/m816.c model/m816.h model/snes_apu.c model/snes_apu.h model/snes_dsp.c model/snes_dsp.h model/snes_gauss.h model/spc700.c model/spc700.h model/spc_ipl.h
 build/snesrun: sim/snesrun.c $(SNES_MODEL)
 	@mkdir -p build
-	$(CC) -O2 -Wall -Wextra -o $@ sim/snesrun.c model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/spc700.c
+	$(CC) -O2 -Wall -Wextra -o $@ sim/snesrun.c model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/snes_dsp.c model/spc700.c
 build/vsdram2x/sdram2x_tb: shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp sim/sdram2x_part.h
 	verilator --cc --exe --build $(VFLAGS) --top-module sh_sdram2x --Mdir build/vsdram2x -o sdram2x_tb shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp >build/vsdram2x.log 2>&1 || { tail -20 build/vsdram2x.log; exit 1; }
 build/vsdram2x0/sdram2x_tb: shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp sim/sdram2x_part.h
 	verilator --cc --exe --build $(VFLAGS) -GCAPTURE_NEG=0 --top-module sh_sdram2x --Mdir build/vsdram2x0 -o sdram2x_tb shell/rtl/sh_sdram2x.v sim/sdram2x_tb.cpp >build/vsdram2x0.log 2>&1 || { tail -20 build/vsdram2x0.log; exit 1; }
 build/vsnes/snes_tb: $(SNES_RTL) $(SNES_MODEL) sim/snes_tb.cpp
-	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 -Irtl/apu --top-module snes --Mdir build/vsnes -o snes_tb rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/spc700.v rtl/cpu/m816/m816.v sim/snes_tb.cpp model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/spc700.c >build/vsnes.log 2>&1 || { tail -20 build/vsnes.log; exit 1; }
-build/vsnessys/snes_sys_tb: $(SNES_RTL) $(SNES_MODEL) boards/snes_test/snes_sys.v shell/rtl/sh_sdram2x.v shell/rtl/sh_dotclk.v sim/snes_sys_tb.cpp sim/sdram2x_part.h
-	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 -Irtl/apu --top-module snes_sys --Mdir build/vsnessys -o snes_sys_tb boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/spc700.v rtl/cpu/m816/m816.v shell/rtl/sh_sdram2x.v shell/rtl/sh_dotclk.v sim/snes_sys_tb.cpp model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/spc700.c >build/vsnessys.log 2>&1 || { tail -20 build/vsnessys.log; exit 1; }
-SNES_IOP_RTL := boards/snes/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/spc700.v rtl/cpu/m816/m816.v \
-       shell/rtl/sh_sdram2x.v shell/rtl/sh_dotclk.v shell/rtl/sh_iop.v shell/rtl/sh_text.v shell/rtl/sh_video15.v shell/ext/mach86/m86_dvi.v \
+	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 -Irtl/apu --top-module snes --Mdir build/vsnes -o snes_tb rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/dsp.v rtl/apu/spc700.v rtl/cpu/m816/m816.v sim/snes_tb.cpp model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/snes_dsp.c model/spc700.c >build/vsnes.log 2>&1 || { tail -20 build/vsnes.log; exit 1; }
+build/vsnessys/snes_sys_tb: $(SNES_RTL) $(SNES_MODEL) boards/snes_test/snes_sys.v shell/rtl/sh_sdram2x.v shell/rtl/sh_audio_st.v shell/rtl/sh_dotclk.v sim/snes_sys_tb.cpp sim/sdram2x_part.h
+	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 -Irtl/apu --top-module snes_sys --Mdir build/vsnessys -o snes_sys_tb boards/snes_test/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/dsp.v rtl/apu/spc700.v rtl/cpu/m816/m816.v shell/rtl/sh_sdram2x.v shell/rtl/sh_audio_st.v shell/rtl/sh_dotclk.v sim/snes_sys_tb.cpp model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/snes_dsp.c model/spc700.c >build/vsnessys.log 2>&1 || { tail -20 build/vsnessys.log; exit 1; }
+SNES_IOP_RTL := boards/snes/snes_sys.v rtl/snes/snes.v rtl/snes/snes_ppu.v rtl/apu/apu.v rtl/apu/dsp.v rtl/apu/spc700.v rtl/cpu/m816/m816.v \
+       shell/rtl/sh_sdram2x.v shell/rtl/sh_audio_st.v shell/rtl/sh_dotclk.v shell/rtl/sh_iop.v shell/rtl/sh_text.v shell/rtl/sh_video15.v shell/ext/mach86/m86_dvi.v \
        shell/ext/zeitlos/zeitlos32.v shell/ext/zeitlos/zeitlos32_alu.v shell/ext/zeitlos/zeitlos32_decode.v shell/ext/zeitlos/zeitlos32_lsu.v \
        shell/ext/zeitlos/zeitlos32_muldiv.v shell/ext/zeitlos/zeitlos32_cexp.v shell/ext/zeitlos/spim.v
 build/vsnesiop/snes_iop_tb: $(SNES_IOP_RTL) $(SNES_MODEL) sim/snes_iop_tb.cpp sim/sdram2x_part.h sim/sdcard_model.h
-	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 -Irtl/apu -Ishell/ext/zeitlos --top-module snes_sys --Mdir build/vsnesiop -o snes_iop_tb $(SNES_IOP_RTL) sim/snes_iop_tb.cpp model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/spc700.c >build/vsnesiop.log 2>&1 || { tail -20 build/vsnesiop.log; exit 1; }
+	verilator --cc --exe --build $(VFLAGS) -Irtl/cpu/m816 -Irtl/apu -Ishell/ext/zeitlos --top-module snes_sys --Mdir build/vsnesiop -o snes_iop_tb $(SNES_IOP_RTL) sim/snes_iop_tb.cpp model/snes.c model/snes_ppu.c model/m816.c model/snes_apu.c model/snes_dsp.c model/spc700.c >build/vsnesiop.log 2>&1 || { tail -20 build/vsnesiop.log; exit 1; }
 # the controller alone, both capture edges; the machine against the model, 120 frames
 # with a pad held (B, up, X), the sound processor's cycles too; the test bitstream's
 # system with its SDRAM, 90 frames (past the sound program's loading); the whole SNES system
@@ -490,6 +495,20 @@ check-settings: check-hidpad build/viop/iop_tb roms firmware
 # menu (the save is written); second power-on from that card (the machine must agree with a model that has
 # the saved bytes), played for seven seconds (the save is written while the game runs, and the game must not
 # notice); after each, the card must be a sound volume holding exactly the bytes.
+# the SNES's saves: the test cartridge counts its starts in its battery
+# RAM; run from the card, back to the menu (the save written), and again
+# from that card (the save read: the model given the same RAM)
+check-snes-save: roms firmware build/vsnesiop/snes_iop_tb
+	python3 tools/mkfatimg.py build/cardsnes.img -d SNES "MACH65 SNES TEST.SFC=build/roms/mach65-snes-test.sfc"
+	./build/vsnesiop/snes_iop_tb build/cardsnes.img build/roms/mach65-snes-test.sfc -f 60 -p 8840 -o build/cardsnes1.img
+	python3 tools/fatcheck.py build/cardsnes1.img -l -x '\SYS\MACH65\SAVES\SNES\MACH65~1.SAV' build/snes1.sav | tee build/cardsnes1.txt
+	cmp build/snes1.sav build/snes_iop_model.sav
+	./build/vsnesiop/snes_iop_tb build/cardsnes1.img build/roms/mach65-snes-test.sfc -f 60 -p 8840 -s build/snes1.sav -o build/cardsnes2.img
+	python3 tools/fatcheck.py build/cardsnes2.img -l -x '\SYS\MACH65\SAVES\SNES\MACH65~1.SAV' build/snes2.sav
+	cmp build/snes2.sav build/snes_iop_model.sav
+	python3 -c "import sys; a = open('build/snes1.sav','rb').read(); b = open('build/snes2.sav','rb').read(); sys.exit(not (len(a) == 2048 and a[0] == 1 and b[0] == 2))"
+	@echo "check-snes-save: passed"
+
 check-save: build/viop/iop_tb roms firmware
 	python3 tools/mkfatimg.py build/cardA.img -t 32 -c 8 SAVETEST.NES=build/roms/mach65-savetest.nes
 	./build/viop/iop_tb build/cardA.img build/roms/mach65-savetest.nes -f 30 -m -w build/cardB.img
@@ -555,4 +574,4 @@ check-pad:
 	@mkdir -p build
 	iverilog -g2012 -o build/pad_tb sim/pad_tb.v shell/rtl/sh_pad.v && vvp -n build/pad_tb
 
-.PHONY: check-spc check-snes check-model816 check-m816 check-eeprom check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean
+.PHONY: check-spc check-snes check-snes-save check-model816 check-m816 check-eeprom check-catalog check-usb check-settings check-hidpad check-ddr3 check-ddr3-eng check-ddr3-sys check-fatw check-save firmware check-mem check-iop check-gate-iop check-pad help check check-docs check-model check-m65 check-testroms check-nes check-nes-all check-sys check-gate check-a2600 check-gate-a2600 check-zeitlos32 check-zeitlos32-equiv vectors testroms roms clean

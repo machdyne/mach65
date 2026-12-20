@@ -75,6 +75,15 @@ module snes #(
     output reg  [7:0]  mem_d,
     input  wire [7:0]  mem_q,
     output reg         mem_rf,          // with mem_req: a refresh of the SDRAM
+    // another's byte of main memory, taken when nothing of the machine's
+    // wants the clock (the I/O processor's reads of the cartridge RAM,
+    // for saves): x_req held until x_ack; a read's byte on x_q with it
+    input  wire        x_req,
+    input  wire        x_we,
+    input  wire [24:0] x_addr,
+    input  wire [7:0]  x_d,
+    output reg  [7:0]  x_q,
+    output reg         x_ack,
     // the picture: a line's dots as they are made
     output wire        pix_we,
     output wire [7:0]  pix_x,
@@ -96,7 +105,11 @@ module snes #(
     output wire [15:0] dbg_aaddr,
     output wire [1:0]  dbg_akind,
     output wire [7:0]  dbg_adata,
-    output wire        dbg_alate
+    output wire        dbg_alate,
+    // the sound, 32,000 samples a second
+    output wire        snd_stb,
+    output wire signed [15:0] snd_l,
+    output wire signed [15:0] snd_r
 );
     integer i;
 
@@ -239,12 +252,12 @@ module snes #(
             else if (rom_size != 25'd0) begin
                 if (hirom) begin
                     if (b[6:0] >= 7'h20 && b[6:0] < 7'h40 && o >= 16'h6000 && o < 16'h8000 && sram_en)
-                        decode = {T_MEM, 25'h0040000 | ({12'd0, b[4:0], o[12:0]} & {8'd0, sram_mask})};
+                        decode = {T_MEM, 25'h0040000 | ({7'd0, b[4:0], o[12:0]} & {8'd0, sram_mask})};
                     else if (b[6] || o[15])
                         decode = {T_MEM, 25'h1000000 | rom_ix({3'd0, b[5:0], o})};
                 end else begin
                     if (b[6:0] >= 7'h70 && b[6:0] < 7'h7e && !o[15] && sram_en)
-                        decode = {T_MEM, 25'h0040000 | ({10'd0, b[3:0], o[14:0]} & {8'd0, sram_mask})};
+                        decode = {T_MEM, 25'h0040000 | ({6'd0, b[3:0], o[14:0]} & {8'd0, sram_mask})};
                     else if (b[6] || o[15])
                         decode = {T_MEM, 25'h1000000 | rom_ix({3'd0, b[6:0], o[14:0]})};
                 end
@@ -269,17 +282,16 @@ module snes #(
     // the sound unit: its ports written in the clock of the access, its
     // RAM in main memory (below)
     wire [31:0] apu_q;
-    wire        a_mreq, a_mwe, a_mack;
+    wire        a_mreq, a_mwe, a_grant, a_mrv;
     wire [24:0] a_maddr;
     wire [7:0]  a_md;
-    reg         a_busy, a_wack;
     reg  [MEMLAT:0] who_a;
-    assign a_mack = a_wack || who_a[MEMLAT-1];
+    assign a_mrv = who_a[MEMLAT-1];
     apu apu (
         .clk(clk), .rst(rst), .mce(mce),
         .cwr(b_wr && b_wa[7:6] == 2'b01), .cwa(b_wa[1:0]), .cwd(b_wd), .cout(apu_q),
-        .mreq(a_mreq), .mwe(a_mwe), .maddr(a_maddr), .md(a_md), .mack(a_mack), .mq(mem_q),
-        .late(dbg_alate),
+        .mreq(a_mreq), .mwe(a_mwe), .maddr(a_maddr), .md(a_md), .mgrant(a_grant), .mrv(a_mrv), .mq(mem_q),
+        .late(dbg_alate), .snd_stb(snd_stb), .snd_l(snd_l), .snd_r(snd_r),
         .dbg_cyc(dbg_acyc), .dbg_addr(dbg_aaddr), .dbg_kind(dbg_akind), .dbg_data(dbg_adata));
     // a B-bus read: what it gives (WMDATA: from main memory)
     function [7:0] b_val;
@@ -517,7 +529,8 @@ module snes #(
     reg         hq_pend, dq_pend;
 
     // main memory
-    reg  [MEMLAT:0] who_c, who_e;
+    reg  [MEMLAT:0] who_c, who_e, who_x;
+    reg         x_pend;
     reg  [7:0]  cpu_mq, eng_mq, ind_lo;
     reg         rq_w, rq_e;
     reg  [24:0] rq_wa, rq_ea;
@@ -529,6 +542,8 @@ module snes #(
     wire        cpu_may_n = !stall_n && dst_n == D_IDLE && !(cyc_hold && !dma_done) && dst == D_IDLE;
     wire        cpu_near = cpu_may_n && (cyc_el == 4'd2 || cyc_el_n == 4'd2);
     wire        arb_ok = !mem_req && !c_rdreq && !cpu_near;
+    // the sound unit's queue: taken when nothing before it wants this clock
+    assign a_grant = arb_ok && !rq_w && !rq_e && a_mreq;
     reg  [3:0]  rf_left;                // refreshes still to ask for this line
     wire        cpu_live = who_c[MEMLAT-1];
     wire [7:0]  cpu_mv = cpu_live ? mem_q : cpu_mq;
@@ -651,10 +666,11 @@ module snes #(
         dbg_cyc <= 1'b0;
         mem_req <= 1'b0;
         mem_rf <= 1'b0;
-        a_wack <= 1'b0;
         who_a <= {who_a[MEMLAT-1:0], 1'b0};
         who_c <= {who_c[MEMLAT-1:0], 1'b0};
         who_e <= {who_e[MEMLAT-1:0], 1'b0};
+        who_x <= {who_x[MEMLAT-1:0], 1'b0};
+        x_ack <= 1'b0;
         if (who_c[MEMLAT-1]) cpu_mq <= mem_q;
         if (who_e[MEMLAT-1]) eng_mq <= mem_q;
         if (rst) begin
@@ -669,8 +685,8 @@ module snes #(
             dst <= D_IDLE; dcnt <= 4'd0; dch <= 3'd0; dk <= 2'd0;
             cyc_el <= 4'd0; cyc_hold <= 1'b0;
             nmi_line <= 1'b0; irq_line <= 1'b0; hdone <= 8'hff; hdo <= 8'd0;
-            rf_left <= 4'd0; a_busy <= 1'b0; who_a <= 0;
-            rq_w <= 1'b0; rq_e <= 1'b0; who_c <= 0; hq_pend <= 1'b0; dq_pend <= 1'b0; who_e <= 0;
+            rf_left <= 4'd0; who_a <= 0;
+            rq_w <= 1'b0; rq_e <= 1'b0; who_c <= 0; who_x <= 0; x_pend <= 1'b0; hq_pend <= 1'b0; dq_pend <= 1'b0; who_e <= 0;
             for (i = 0; i < 8; i = i + 1) begin
                 dmap[i] <= 8'hff; bbad[i] <= 8'hff; a1t[i] <= 16'hffff; a1b[i] <= 8'hff; das[i] <= 16'hffff;
                 dasb[i] <= 8'hff; a2a[i] <= 16'hffff; nltr[i] <= 8'hff; dunused[i] <= 8'hff;
@@ -683,13 +699,17 @@ module snes #(
                 mem_req <= 1'b1; mem_we <= 1'b1; mem_addr <= rq_wa; mem_d <= rq_wd; rq_w <= 1'b0;
             end else if (arb_ok && rq_e) begin
                 mem_req <= 1'b1; mem_we <= 1'b0; mem_addr <= rq_ea; rq_e <= 1'b0; who_e[0] <= 1'b1;
-            end else if (arb_ok && a_mreq && !a_busy) begin
-                mem_req <= 1'b1; mem_we <= a_mwe; mem_addr <= a_maddr; mem_d <= a_md; a_busy <= 1'b1;
-                if (a_mwe) a_wack <= 1'b1; else who_a[0] <= 1'b1;
+            end else if (a_grant) begin
+                mem_req <= 1'b1; mem_we <= a_mwe; mem_addr <= a_maddr; mem_d <= a_md;
+                if (!a_mwe) who_a[0] <= 1'b1;
             end else if (arb_ok && rf_left != 4'd0) begin
                 mem_req <= 1'b1; mem_rf <= 1'b1; mem_we <= 1'b0; rf_left <= rf_left - 4'd1;
+            end else if (arb_ok && x_req && !x_pend && !x_ack) begin
+                mem_req <= 1'b1; mem_we <= x_we; mem_addr <= x_addr; mem_d <= x_d;
+                if (x_we) x_ack <= 1'b1;
+                else begin who_x[0] <= 1'b1; x_pend <= 1'b1; end
             end
-            if (a_mack) a_busy <= 1'b0;
+            if (who_x[MEMLAT-1]) begin x_q <= mem_q; x_ack <= 1'b1; x_pend <= 1'b0; end
             if (ev_refresh) rf_left <= 4'd9;
 
             // ---- the counters and their events ----

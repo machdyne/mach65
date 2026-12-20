@@ -33,11 +33,15 @@ static void hook_line(void *, int line, const uint16_t *px) { Line l; l.line = l
 struct AEv { uint64_t clk; uint16_t a; int kind; uint8_t v; };
 static std::deque<AEv> apq;
 static void hook_apu(void *, uint16_t a, int kind, uint8_t v) { apq.push_back({ M.clk, a, kind, v }); }
+struct SEv { int16_t l, r; };
+static std::deque<SEv> sndq;
+static void hook_snd(void *, int16_t l, int16_t r) { sndq.push_back({ l, r }); }
 
 static uint8_t *mem;
 
 int main(int argc, char **argv)
 {
+    Verilated::commandArgs(argc, argv);
     int frames = 10, i;
     uint16_t pad = 0;
     const char *img_path = NULL, *out = NULL;
@@ -45,7 +49,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "-f") && i + 1 < argc) frames = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-p") && i + 1 < argc) pad = (uint16_t)strtol(argv[++i], NULL, 16);
         else if (!strcmp(argv[i], "-o") && i + 1 < argc) out = argv[++i];
-        else img_path = argv[i];
+        else if (argv[i][0] != '+') img_path = argv[i];      // (+...: Verilator's)
     }
     if (!img_path) { fprintf(stderr, "snes_tb [-f frames] [-p pad] [-o out.ppm] image.sfc\n"); return 2; }
     FILE *f = fopen(img_path, "rb");
@@ -58,6 +62,7 @@ int main(int argc, char **argv)
     M.pads[0] = pad;
     M.hook_bus = hook_bus; M.hook_line = hook_line;
     M.apu.hook = hook_apu;
+    M.apu.hook_snd = hook_snd;
     snes_reset(&M);
 
     // main memory: work RAM 0, SRAM 40000h, ROM 1000000h
@@ -74,7 +79,7 @@ int main(int argc, char **argv)
 
     uint64_t ticks = 0, cycles = 0, clocks = 0, lines_ok = 0;
     uint64_t dq[4] = { ~0ull, ~0ull, ~0ull, ~0ull }; uint8_t dv[4]; unsigned dn = 0;
-    uint64_t last_req = 0, refs = 0, memerr = 0, acycles = 0; int alate = 0;
+    uint64_t last_req = 0, refs = 0, memerr = 0, acycles = 0, samples = 0, loud = 0; int alate = 0;
     int acc = 0, frame = 0;
     static uint16_t gl[256], last[239][256];
     while (frame < frames) {
@@ -103,6 +108,17 @@ int main(int argc, char **argv)
         if (mce) ticks++;
         if (top->frame_start) frame++;
         if (top->dbg_alate && !alate) { alate = 1; printf("frame %d: the sound unit's RAM answered late\n", frame); }
+        if (top->snd_stb) {
+            while (sndq.empty()) snes_step(&M);
+            SEv e = sndq.front(); sndq.pop_front();
+            if (e.l != (int16_t)top->snd_l || e.r != (int16_t)top->snd_r) {
+                printf("sound sample %llu (frame %d): gateware %d %d, model %d %d\n", (unsigned long long)samples, frame,
+                       (int16_t)top->snd_l, (int16_t)top->snd_r, e.l, e.r);
+                return 1;
+            }
+            if (e.l || e.r) loud++;
+            samples++;
+        }
         if (top->dbg_acyc) {
             while (apq.empty()) snes_step(&M);
             AEv e = apq.front(); apq.pop_front();
@@ -153,7 +169,8 @@ int main(int argc, char **argv)
     }
     printf("snes_tb %s: %d frames, %llu processor cycles, %llu lines, %llu master clocks: the same\n", img_path, frames,
            (unsigned long long)cycles, (unsigned long long)lines_ok, (unsigned long long)ticks);
-    printf("  sound processor: %llu cycles the same\n", (unsigned long long)acycles);
+    printf("  sound processor: %llu cycles the same; DSP: %llu samples the same, %llu of them not silent\n",
+           (unsigned long long)acycles, (unsigned long long)samples, (unsigned long long)loud);
     printf("  main memory: latency %d, %llu refreshes, %llu broken rules\n", TB_MEMLAT, (unsigned long long)refs, (unsigned long long)memerr);
     if (memerr || alate) return 1;
     if (out) {

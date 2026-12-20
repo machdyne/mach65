@@ -28,6 +28,7 @@ static void hook_line(void *, int line, const uint16_t *px) { Line l; l.line = l
 
 int main(int argc, char **argv)
 {
+    Verilated::commandArgs(argc, argv);
     int frames = 10, i;
     uint16_t pad = 0;
     const char *img_path = NULL;
@@ -52,6 +53,7 @@ int main(int argc, char **argv)
     Part<Vsnes_sys> P;
     for (int w = 0; w < 0x10000; w++) P.mem[w] = 0;      // work RAM as the model starts it
     for (int w = 0x40000; w < 0x48000; w++) P.mem[w] = 0; // and the sound unit's
+    for (int w = 0x20000; w < 0x20400; w++) P.mem[w] = 0; // and the cartridge's RAM (on the board: whatever the SDRAM holds)
     top->pad0 = pad; top->pad1 = 0;
     top->rst_p = 1; top->rst_m = 1; top->pclk = 0; top->clk2 = 0;
     top->eval();

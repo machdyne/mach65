@@ -104,6 +104,7 @@ module top #(
     wire [1:0]  t_r, t_g, t_b, t_c;
     wire [15:0] dq_o;
     wire        dq_oe, led;
+    wire        a_sdl, a_sdr, a_bck, a_ws, a_din;
     snes_sys #(.CAPTURE_NEG(CAPTURE_NEG)) sys (
         .pclk(pclk), .clk2(clk2), .bclk(bclk), .locked(locked),
         .pad0(s2[15:0]), .pad1(s2[31:16]), .mpad1(s2[39:32]), .mpad2(s2[47:40]),
@@ -113,6 +114,7 @@ module top #(
         .sd_cke(sdram_cke), .sd_cs_n(sdram_cs_n), .sd_ras_n(sdram_ras_n), .sd_cas_n(sdram_cas_n), .sd_we_n(sdram_we_n),
         .sd_ba(sdram_ba), .sd_a(sdram_a), .sd_dm(sdram_dm), .sd_dq_o(dq_o), .sd_dq_oe(dq_oe), .sd_dq_i(sdram_dq),
         .running(), .show_text(), .dbg_mce(), .dbg_cyc(), .dbg_addr(), .dbg_wr(), .dbg_io(), .dbg_data(), .dbg_alate(),
+        .snd_stb(), .snd_l(), .snd_r(), .aud_sd_l(a_sdl), .aud_sd_r(a_sdr), .aud_bck(a_bck), .aud_ws(a_ws), .aud_din(a_din),
         .pix_we(), .pix_x(), .pix_line(), .pix());
     assign sdram_dq = dq_oe ? dq_o : 16'hzzzz;
     assign sdram_clock = ~clk2;
@@ -121,13 +123,13 @@ module top #(
     wire _unused_sd = &{1'b0, SD_DAT1, SD_DAT2};
 `endif
 `ifdef BOARD_SIGMADELTA
-    assign AUDIO_L = 1'b0;
-    assign AUDIO_R = 1'b0;
+    assign AUDIO_L = a_sdl;
+    assign AUDIO_R = a_sdr;
 `endif
 `ifdef BOARD_PT8211
-    assign AUD_BCK = 1'b0;
-    assign AUD_WS = 1'b0;
-    assign AUD_DIN = 1'b0;
+    assign AUD_BCK = a_bck;
+    assign AUD_WS = a_ws;
+    assign AUD_DIN = a_din;
 `endif
     assign LED_B = led;
     ODDRX1F o_c (.D0(t_c[0]), .D1(t_c[1]), .SCLK(bclk), .RST(1'b0), .Q(DDMI_CK_P));
