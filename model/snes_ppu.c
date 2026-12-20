@@ -8,9 +8,10 @@
  * slivers of 8, flips, priorities), the main and sub screens, the
  * two windows and the colour window, colour maths (adding or
  * subtracting the sub screen or the fixed colour, halving, the
- * clip to black), brightness and forced blank. Not yet: mosaic,
- * offset-per-tile (modes 2, 4, 6), modes 5 to 7, high resolution,
- * interlace, direct colour.
+ * clip to black), mode 7 (the matrix, the flips, what lies outside the
+ * plane), brightness and forced blank. Not yet: mosaic,
+ * offset-per-tile (modes 2, 4, 6), modes 5 and 6, mode 7's EXTBG,
+ * high resolution, interlace, direct colour.
  *
  * Colour maths as made here: the main screen's dot is clipped to black
  * where CGWSEL's bits 7-6 say (by the colour window); where bits 5-4
@@ -94,12 +95,13 @@ void snes_ppu_wr(snes_t *s, uint8_t r, uint8_t d)
         int n = (r - 0x0d) >> 1;
         p->hofs[n] = ((d << 8) | (p->ofs_latch & ~7) | (p->hofs_latch & 7)) & 0x3ff;
         p->ofs_latch = d; p->hofs_latch = d;
-        if (r == 0x0d) { /* M7HOFS shares it */ }
+        if (r == 0x0d) { p->m7hofs = (int16_t)((((d << 8) | p->m7_latch) & 0x1fff) << 3) >> 3; p->m7_latch = d; }
         break; }
     case 0x0e: case 0x10: case 0x12: case 0x14: {
         int n = (r - 0x0e) >> 1;
         p->vofs[n] = ((d << 8) | p->ofs_latch) & 0x3ff;
         p->ofs_latch = d;
+        if (r == 0x0e) { p->m7vofs = (int16_t)((((d << 8) | p->m7_latch) & 0x1fff) << 3) >> 3; p->m7_latch = d; }
         break; }
     case 0x15: p->vmain = d; break;
     case 0x16: p->vaddr = (p->vaddr & 0x7f00) | d; if (!drawing(s)) p->vlatch = p->vram[vremap(p, p->vaddr)]; break;
@@ -192,6 +194,40 @@ static const uint8_t order0[] = { 4+3, 0|8, 1|8, 4+2, 0, 1, 4+1, 2|8, 3|8, 4+0, 
 static const uint8_t order1[] = { 4+3, 0|8, 1|8, 4+2, 0, 1, 4+1, 2|8, 4+0, 2, 0xff };
 static const uint8_t order1h[] = { 2|8, 4+3, 0|8, 1|8, 4+2, 0, 1, 4+1, 4+0, 2, 0xff };
 static const uint8_t order2[] = { 4+3, 0|8, 4+2, 1|8, 4+1, 0, 4+0, 1, 0xff };
+static const uint8_t order7[] = { 4+3, 4+2, 4+1, 0, 4+0, 0xff };
+
+/* mode 7's background on line V: 128 x 128 tiles of 8 x 8 dots, 8 bits
+ * a dot; the map in VRAM's low bytes (words 0-3FFFh), the tiles' dots in
+ * the high bytes (word tile * 64 + row * 8 + column). Each dot's place
+ * in the 1024 x 1024 plane is the matrix (A B / C D, 8.8) times the
+ * screen dot's place less the centre (M7X, M7Y), plus the centre; the
+ * scroll moved by the centre is held to 10 bits signed, and the line's
+ * starting products lose their low six bits (as the register
+ * descriptions say of the real one). Outside the plane: M7SEL bits 7-6:
+ * 0-1 the plane repeats, 2 nothing, 3 tile 0's dots. */
+static int m7clip(int v) { return (v & 0x2000) ? (v | ~0x3ff) : (v & 0x3ff); }
+static void m7_line(snes_t *s, int V, uint8_t *pix, uint8_t *pri)
+{
+    snes_ppu_t *p = &s->ppu;
+    int a = p->m7[0], b = p->m7[1], c = p->m7[2], d = p->m7[3];
+    int cx = p->m7x, cy = p->m7y, y = V - 1, x, over = p->m7sel >> 6;
+    int ox = m7clip(p->m7hofs - cx), oy = m7clip(p->m7vofs - cy);
+    int32_t xs, ys;
+    if (p->m7sel & 2) y = 255 - y;
+    xs = ((a * ox) & ~63) + ((b * oy) & ~63) + ((b * y) & ~63) + (cx << 8);
+    ys = ((c * ox) & ~63) + ((d * oy) & ~63) + ((d * y) & ~63) + (cy << 8);
+    for (x = 0; x < 256; x++) {
+        int sx = (p->m7sel & 1) ? 255 - x : x;
+        int32_t X = xs + a * sx, Y = ys + c * sx;
+        int px = X >> 8, py = Y >> 8, tile, col;
+        int out = (px & ~0x3ff) || (py & ~0x3ff);
+        if (out && over == 2) { pix[x] = 0; pri[x] = 0; continue; }
+        if (out && over == 3) tile = 0;
+        else tile = p->vram[(((py & 0x3ff) >> 3) << 7) | ((px & 0x3ff) >> 3)] & 0xff;
+        col = p->vram[(tile << 6) | ((py & 7) << 3) | (px & 7)] >> 8;
+        pix[x] = (uint8_t)col; pri[x] = 0;
+    }
+}
 
 /* a window's answer at dot x for layer n (0-3 BG1-4, 4 sprites, 5 the colour window) */
 static int window(const snes_ppu_t *p, int n, int x)
@@ -318,8 +354,9 @@ void snes_ppu_line(snes_t *s, int V)
         if (bpp_of[mode][n] && ((p->tm | p->ts) & (1 << n))) bg_line(s, n, bpp_of[mode][n], V, bp[n], bq[n]);
         else memset(bp[n], 0, 256);
     }
+    if (mode == 7 && ((p->tm | p->ts) & 1)) m7_line(s, V, bp[0], bq[0]);
     obj_line(s, V, op, oq);      /* found whether shown or not (the gateware's search runs always) */
-    ord = mode == 0 ? order0 : mode == 1 ? ((p->bgmode & 8) ? order1h : order1) : order2;
+    ord = mode == 0 ? order0 : mode == 1 ? ((p->bgmode & 8) ? order1h : order1) : mode == 7 ? order7 : order2;
     for (x = 0; x < 256; x++) {
         int idx[2] = { 0, 0 }, lay[2] = { 5, 5 }, k, scr, cw = window(p, 5, x), clip, math, l;
         uint16_t c;

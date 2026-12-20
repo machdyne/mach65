@@ -37,6 +37,7 @@ typedef struct {
     uint8_t wsel[3], wh[4], wbglog, wobjlog;
     int16_t m7[4];                      /* M7A-M7D */
     int16_t m7x, m7y;
+    int16_t m7hofs, m7vofs;             /* mode 7's scroll: 13 bits, signed (written with BG1's, through m7_latch) */
     uint8_t m7sel, m7_latch;
     uint8_t m7b_last;                   /* M7B's last byte: the multiplier's other side */
     /* counters latched by SLHV */

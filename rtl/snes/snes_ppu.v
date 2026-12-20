@@ -1,8 +1,8 @@
 /*
  * mach65 -- the SNES's picture unit in gateware: its registers, VRAM,
  * CGRAM and OAM, and the line drawn from them. It follows
- * model/snes_ppu.c, and has what it has: backgrounds in modes 0-4,
- * sprites, the main and sub screens, windows, colour maths,
+ * model/snes_ppu.c, and has what it has: backgrounds in modes 0-4 and
+ * 7, sprites, the main and sub screens, windows, colour maths,
  * brightness, forced blank.
  *
  * Registers are read and written in the clock of the access (`rd`,
@@ -19,6 +19,10 @@
  *     search through the 128 for up to 32 on the line, then their
  *     8-dot slivers (34 at most), the last found first, into the
  *     sprite line buffer;
+ *   - in mode 7, in place of the backgrounds, on VRAM's port B: the
+ *     line's starting place in the plane from the matrix (eight
+ *     products on one multiplier), then each dot's map byte and tile
+ *     byte, a read every clock (two a dot), into BG1's line buffer;
  *   - then the dots: for the main screen and the sub screen, the layers
  *     each shows (less those its window hides) in front of each other
  *     by the mode's order; the two colours from CGRAM, one a clock;
@@ -78,6 +82,7 @@ module snes_ppu (
     reg  [7:0]  wh [0:3];
     reg  [15:0] m7a, m7b, m7c, m7d;
     reg  [12:0] m7x, m7y;
+    reg  [12:0] m7hofs, m7vofs;
     reg  [7:0]  m7_latch, m7b_last;
     reg  [8:0]  oph, opv;
     reg         oph_hi, opv_hi, latched;
@@ -174,6 +179,45 @@ module snes_ppu (
     reg  [3:0]  nba [0:3];
     reg  [9:0]  lh [0:3], lv [0:3];
     reg  [4:0]  ltm;                    // fetched: on either screen
+    // mode 7's copies and its engine
+    reg  [15:0] lm7a, lm7b, lm7c, lm7d;
+    reg  [12:0] lm7x, lm7y, lm7h, lm7v;
+    reg  [7:0]  lm7sel;
+    reg  [1:0]  m7st;                   // 0 idle, 1 the starting place, 2 the dots
+    reg  [3:0]  m7k;
+    reg  signed [26:0] m7p;
+    reg  [29:0] m7xs, m7ys;             // the place in the plane, 8 bits of fraction
+    reg  [8:0]  m7n;                    // dots asked for
+    reg         m7ph;
+    reg  [5:0]  m7v;                    // a dot in each of the six clocks of its reads
+    reg  [15:0] m7i0, m7i1, m7i2, m7i3, m7i4, m7i5;   // {x, row, column, tile 0, nothing}
+    reg  [7:0]  m7t;
+    reg  [35:0] m7w;                    // four dots, gathered for the line buffer
+    // the scroll less the centre, held to 10 bits and a sign
+    wire [14:0] m7ox_d = {lm7h[12], lm7h[12], lm7h} - {lm7x[12], lm7x[12], lm7x};
+    wire [14:0] m7oy_d = {lm7v[12], lm7v[12], lm7v} - {lm7y[12], lm7y[12], lm7y};
+    wire [10:0] m7ox = {m7ox_d[13], m7ox_d[9:0]};
+    wire [10:0] m7oy = {m7oy_d[13], m7oy_d[9:0]};
+    wire [7:0]  m7y0 = lm7sel[1] ? 8'd255 - (L[7:0] - 8'd1) : L[7:0] - 8'd1;
+    reg  signed [15:0] m7ma;
+    reg  signed [10:0] m7mb;
+    always @* begin
+        case (m7k)
+        4'd0: begin m7ma = lm7a; m7mb = m7ox; end
+        4'd1: begin m7ma = lm7b; m7mb = m7oy; end
+        4'd2: begin m7ma = lm7b; m7mb = {3'd0, m7y0}; end
+        4'd3: begin m7ma = lm7c; m7mb = m7ox; end
+        4'd4: begin m7ma = lm7d; m7mb = m7oy; end
+        4'd5: begin m7ma = lm7d; m7mb = {3'd0, m7y0}; end
+        4'd6: begin m7ma = lm7a; m7mb = lm7sel[0] ? 11'sd255 : 11'sd0; end
+        default: begin m7ma = lm7c; m7mb = lm7sel[0] ? 11'sd255 : 11'sd0; end
+        endcase
+    end
+    wire signed [26:0] m7mul = m7ma * m7mb;
+    wire [29:0] m7dx = lm7sel[0] ? -{{14{lm7a[15]}}, lm7a} : {{14{lm7a[15]}}, lm7a};
+    wire [29:0] m7dy = lm7sel[0] ? -{{14{lm7c[15]}}, lm7c} : {{14{lm7c[15]}}, lm7c};
+    wire [9:0]  m7px = m7xs[17:8], m7py = m7ys[17:8];
+    wire        m7out = (m7xs[29:18] != 12'd0) || (m7ys[29:18] != 12'd0);
     reg  [4:0]  lmain, lsub, lmw, lsw;
     reg  [7:0]  lwsel0, lwsel1, lwsel2, lwh0, lwh1, lwh2, lwh3, lwbg, lwobj, lcgw, lcgadd;
     reg  [14:0] lcol;
@@ -442,6 +486,11 @@ module snes_ppu (
                 3'd2: rank_of = p[0] ? 5'd7 : 5'd10;
                 default: rank_of = p[0] ? 5'd8 : 5'd11;
                 endcase
+            3'd7: case (layer)
+                3'd4: rank_of = (p == 2'd3) ? 5'd0 : (p == 2'd2) ? 5'd1 : (p == 2'd1) ? 5'd2 : 5'd4;
+                3'd0: rank_of = 5'd3;
+                default: rank_of = 5'd31;
+                endcase
             3'd1: if (hi3) case (layer)
                     3'd4: rank_of = (p == 2'd3) ? 5'd1 : (p == 2'd2) ? 5'd4 : (p == 2'd1) ? 5'd7 : 5'd8;
                     3'd0: rank_of = p[0] ? 5'd2 : 5'd5;
@@ -502,7 +551,7 @@ module snes_ppu (
     always @* begin
         d0 = pick(br_q0, p2_s0); d1 = pick(br_q1, p2_s1); d2 = pick(br_q2, p2_s2); d3 = pick(br_q3, p2_s3);
         best = 5'd31; idx = 8'd0; lay = 3'd5; sbest = 5'd31; sidx = 8'd0; slay = 3'd5; rank = 5'd31;
-        if (bpp_of(mode, 2'd0) != 4'd0 && d0[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd0, {1'b0, d0[8]});
+        if ((bpp_of(mode, 2'd0) != 4'd0 || mode == 3'd7) && d0[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd0, {1'b0, d0[8]});
             if (mm[0] && rank < best) begin best = rank; idx = d0[7:0]; lay = 3'd0; end
             if (sm[0] && rank < sbest) begin sbest = rank; sidx = d0[7:0]; slay = 3'd0; end end
         if (bpp_of(mode, 2'd1) != 4'd0 && d1[7:0] != 8'd0) begin rank = rank_of(mode, bg3hi, 3'd1, {1'b0, d1[8]});
@@ -558,7 +607,7 @@ module snes_ppu (
             cgaddr <= 8'd0; cg_lsb <= 8'd0; cg_hi <= 1'b0; coldata <= 15'd0;
             m7a <= 16'd0; m7b <= 16'd0; m7c <= 16'd0; m7d <= 16'd0; m7x <= 13'd0; m7y <= 13'd0; m7_latch <= 8'd0; m7b_last <= 8'd0;
             oph <= 9'd0; opv <= 9'd0; oph_hi <= 1'b0; opv_hi <= 1'b0; latched <= 1'b0; stat_over <= 8'd0;
-            drawing <= 1'b0; bst <= B_IDLE; sst <= S_IDLE; cst <= 1'b0; started <= 1'b0;
+            drawing <= 1'b0; bst <= B_IDLE; sst <= S_IDLE; cst <= 1'b0; started <= 1'b0; m7st <= 2'd0; m7v <= 6'd0;
             p1_v <= 1'b0; p2_v <= 1'b0; p3_v <= 1'b0; p4_v <= 1'b0; p5_v <= 1'b0; p6_v <= 1'b0; cph <= 1'b0; wq_n <= 2'd0; sv <= 2'd0;
             c1_v <= 1'b0; c2_v <= 1'b0; c1_l <= 1'b0; c2_l <= 1'b0; dq_v <= 1'b0; bk <= 3'd0;
             vload <= 1'b0; vload_d <= 1'b0; L <= 9'd1;
@@ -589,10 +638,12 @@ module snes_ppu (
                 6'h0d, 6'h0f, 6'h11, 6'h13: begin
                     hofs[wa[2:1] - 2'd2] <= {wd[1:0], ofs_latch[7:3], hofs_latch[2:0]};
                     ofs_latch <= wd; hofs_latch <= wd;
+                    if (wa == 6'h0d) begin m7hofs <= {wd[4:0], m7_latch}; m7_latch <= wd; end
                 end
                 6'h0e, 6'h10, 6'h12, 6'h14: begin
                     vofs[(wa - 6'h0e) >> 1] <= {wd[1:0], ofs_latch};
                     ofs_latch <= wd;
+                    if (wa == 6'h0e) begin m7vofs <= {wd[4:0], m7_latch}; m7_latch <= wd; end
                 end
                 6'h15: vmain <= wd;
                 6'h16: vaddr[7:0] <= wd;
@@ -679,9 +730,13 @@ module snes_ppu (
                 drawing <= !inidisp[7];
                 if (v_n == 9'd1) stat_over <= 8'd0;
                 started <= 1'b1;
+                lm7a <= m7a; lm7b <= m7b; lm7c <= m7c; lm7d <= m7d; lm7x <= m7x; lm7y <= m7y;
+                lm7h <= m7hofs; lm7v <= m7vofs; lm7sel <= m7sel;
+                if (bgmode[2:0] == 3'd7) f[0] <= 4'd0;
                 if (inidisp[7]) begin bst <= B_DONE; sst <= S_DONE; end
                 else begin
-                    bst <= B_START;
+                    bst <= (bgmode[2:0] == 3'd7) ? B_DONE : B_START;
+                    if (bgmode[2:0] == 3'd7 && (tm[0] || ts[0])) begin m7st <= 2'd1; m7k <= 4'd0; end
                     sst <= S_SCAN; si <= 8'd0; sv <= 2'd0; snf <= 6'd0; sslv <= 7'd0; sfull <= 1'b0;
                 end
             end
@@ -790,7 +845,47 @@ module snes_ppu (
             endcase
 
             // ---- the dots ----
-            if (started && bst == B_DONE && sst == S_DONE && wq_n == 2'd0 && !sw_we) begin
+            // ---- mode 7 ----
+            // the starting place: product k asked at k, summed at k + 1
+            if (m7st == 2'd1) begin
+                m7p <= m7mul;
+                if (m7k != 4'd0) begin
+                    case (m7k)
+                    4'd1: m7xs <= {{3{m7p[26]}}, m7p[26:6], 6'd0} + {{9{lm7x[12]}}, lm7x, 8'd0};
+                    4'd2, 4'd3: m7xs <= m7xs + {{3{m7p[26]}}, m7p[26:6], 6'd0};
+                    4'd4: m7ys <= {{3{m7p[26]}}, m7p[26:6], 6'd0} + {{9{lm7y[12]}}, lm7y, 8'd0};
+                    4'd5, 4'd6: m7ys <= m7ys + {{3{m7p[26]}}, m7p[26:6], 6'd0};
+                    4'd7: m7xs <= m7xs + {{3{m7p[26]}}, m7p[26:0]};
+                    default: m7ys <= m7ys + {{3{m7p[26]}}, m7p[26:0]};
+                    endcase
+                end
+                m7k <= m7k + 4'd1;
+                if (m7k == 4'd8) begin m7st <= 2'd2; m7n <= 9'd0; m7ph <= 1'b0; end
+            end
+            // the dots: a map read on even clocks, a tile read on odd ones
+            m7v <= {m7v[4:0], 1'b0};
+            m7i1 <= m7i0; m7i2 <= m7i1; m7i3 <= m7i2; m7i4 <= m7i3; m7i5 <= m7i4;
+            if (m7st == 2'd2) begin
+                m7ph <= !m7ph;
+                if (!m7ph && !m7n[8]) begin
+                    vb_a <= {m7py[9:3], m7px[9:3]};
+                    m7v[0] <= 1'b1;
+                    m7i0 <= {m7n[7:0], m7py[2:0], m7px[2:0], m7out && lm7sel[7:6] == 2'd3, m7out && lm7sel[7:6] == 2'd2};
+                    m7xs <= m7xs + m7dx; m7ys <= m7ys + m7dy;
+                    m7n <= m7n + 9'd1;
+                end
+            end
+            // (asked at the end of clock t: the map's word there in t + 2, the
+            // tile's dot asked at the end of t + 3, there in t + 5)
+            if (m7v[1]) m7t <= m7i1[1] ? 8'd0 : vb_q[7:0];           // the map's byte (tile 0 outside, if so)
+            if (m7v[2]) vb_a <= {1'b0, m7t, m7i2[7:2]};                 // the tile's dot
+            if (m7v[4]) begin
+                m7w <= {(m7i4[0] ? 9'd0 : {1'b0, vb_q[15:8]}), m7w[35:9]};
+                if (m7i4[9:8] == 2'd3) begin bw_we <= 4'd1; bw_a <= {1'b0, m7i4[15:10]}; bw_d <= {(m7i4[0] ? 9'd0 : {1'b0, vb_q[15:8]}), m7w[35:9]}; end
+                if (m7i4[15:8] == 8'd255) m7st <= 2'd0;
+            end
+
+            if (started && bst == B_DONE && sst == S_DONE && wq_n == 2'd0 && !sw_we && m7st == 2'd0) begin
                 started <= 1'b0; cst <= 1'b1; cx <= 9'd0; cph <= 1'b0;
             end
             p1_v <= 1'b0;

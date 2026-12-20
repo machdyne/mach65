@@ -115,7 +115,7 @@ check-m65: build/vm65_0/m65_vec build/vm65_1/m65_vec build/vlock_0/m65_lock buil
 	./build/vlock_1/m65_lock 30 300000
 
 # ---- our ROMs ----
-roms: build/roms/mach65-snes-test.sfc build/roms/mach65-snes-test.hex build/roms/mausrun.nes build/roms/mach65-test.nes build/roms/mach65-savetest.nes build/roms/mach65-memtest.nes build/roms/mach65-a2600-test.a26 build/a2600_palette.hex build/roms/nes-test-prg.hex build/nes_palette.hex
+roms: build/roms/mach65-snes-test.sfc build/roms/mach65-snes-m7.sfc build/roms/mach65-snes-test.hex build/roms/mausrun.nes build/roms/mach65-test.nes build/roms/mach65-savetest.nes build/roms/mach65-memtest.nes build/roms/mach65-a2600-test.a26 build/a2600_palette.hex build/roms/nes-test-prg.hex build/nes_palette.hex
 build/roms/test.chr: tools/mkchr.py roms/common/font8x8.mem
 	@mkdir -p build/roms
 	python3 tools/mkchr.py roms/common/font8x8.mem $@
@@ -145,6 +145,11 @@ build/roms/snes-spc.bin: tools/mkspctest.py
 build/roms/mach65-snes-test.sfc: roms/snes/test/test.s roms/snes/test/lorom.cfg build/roms/snes-bg.bin build/roms/snes-spc.bin tools/snesck.py
 	$(CA65) -o build/roms/snes-test.o --bin-include-dir build/roms roms/snes/test/test.s
 	$(LD65) -C roms/snes/test/lorom.cfg -o $@ build/roms/snes-test.o
+	python3 tools/snesck.py $@
+build/roms/mach65-snes-m7.sfc: roms/snes/m7/m7.s roms/snes/test/lorom.cfg tools/snesck.py
+	@mkdir -p build/roms
+	$(CA65) -o build/roms/snes-m7.o roms/snes/m7/m7.s
+	$(LD65) -C roms/snes/test/lorom.cfg -o $@ build/roms/snes-m7.o
 	python3 tools/snesck.py $@
 build/roms/mach65-snes-test.hex: build/roms/mach65-snes-test.sfc
 	python3 -c "import sys; d = open(sys.argv[1], 'rb').read(); open(sys.argv[2], 'w').write(''.join('%02x\\n' % b for b in d))" $< $@
@@ -177,6 +182,7 @@ check-snes: roms firmware build/snesrun build/vsdram2x/sdram2x_tb build/vsdram2x
 	./build/vsdram2x/sdram2x_tb 300000
 	./build/vsdram2x0/sdram2x_tb 100000
 	./build/vsnes/snes_tb -f 120 -p 8840 build/roms/mach65-snes-test.sfc
+	./build/vsnes/snes_tb -f 480 build/roms/mach65-snes-m7.sfc
 	./build/vsnessys/snes_sys_tb -f 90 -p 8840 build/roms/mach65-snes-test.sfc
 	python3 tools/mkfatimg.py build/cardsnes.img -d SNES "MACH65 SNES TEST.SFC=build/roms/mach65-snes-test.sfc"
 	./build/vsnesiop/snes_iop_tb build/cardsnes.img build/roms/mach65-snes-test.sfc -f 90 -p 8840

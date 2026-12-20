@@ -70,14 +70,27 @@ of vblank), all eight DMA channels in both modes, and work RAM's own
 port at 2180h. The divider takes eight pixel clocks in the gateware,
 done before any program can read it.
 
-**The picture.** Backgrounds in modes 0 to 4 (no offset-per-tile yet),
+**The picture.** Backgrounds in modes 0 to 4 (no offset-per-tile yet)
+and mode 7,
 8x8 and 16x16 tiles, every map size, scrolling and flips; sprites of
 every size, 32 on a line and 34 slivers of eight dots; the main and
 sub screens; the two windows, each layer's use of them on either
 screen and the four ways of putting them together; colour maths
 (adding or subtracting the sub screen or the fixed colour, halving,
 the colour window's clip to black and its limit on where maths is
-done); brightness and forced blank. Our test cartridge shows only
+done); brightness and forced blank.
+
+Mode 7, as made here from the register descriptions: the plane of
+128 x 128 tiles (the map in VRAM's low bytes, the tiles' dots in the
+high bytes); each line's starting place in the plane from the matrix
+and the centre, with the scroll less the centre held to 10 bits and a
+sign and the starting products' low six bits dropped, as the
+descriptions say the real one does; then a step of A and C a dot; the
+flips; outside the plane, the plane again, nothing, or tile 0. Not
+yet: EXTBG (BG2's priority from the dot's top bit), mosaic, direct
+colour. In the gateware the line's start is eight products on one
+multiplier, then a VRAM read every clock, two a dot, into BG1's line
+buffer, before the dots. Our test cartridge shows only
 mode 0 with 8x8 tiles; the rest has been run against the model only
 as far as that goes.
 
@@ -132,7 +145,7 @@ code is not the real one's, for the few programs that call into it.
 a ROM whose size is not a power of two has its last part mirrored, as
 on the boards. Its RAM, kept on the card if it has a battery.
 
-**Not there.** Mosaic, offset-per-tile, modes 5 to 7, high resolution,
+**Not there.** Mosaic, offset-per-tile, modes 5 and 6, mode 7's EXTBG, high resolution,
 interlace, direct colour, the cartridge chips (DSP-1, Super FX, SA-1
 and the rest), the controller set-up screen.
 
@@ -237,5 +250,10 @@ cycles at the fastest it allows, and at random spacings.
 
 `build/snesrun image.sfc frames out.ppm [-p pad]` runs an image on the
 model and writes its last picture.
+
+`build/roms/mach65-snes-m7.sfc` (`roms/snes/m7/m7.s`): our mode 7
+cartridge, a checked plane turning about a point near its corner, its
+flips and its outside changing every 64 and 128 frames; `check-snes`
+runs it 480 frames, model against gateware.
 
 Sources: SNESDEV, SST-SPC, WDC-816 ([cleanroom.md](cleanroom.md)).
