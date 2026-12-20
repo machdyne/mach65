@@ -23,7 +23,7 @@ Sister project of [Mach86](https://github.com/machdyne/mach86),
 |---|---|
 | **NES** | The 6502 (without decimal mode), picture unit, sound unit, DMA, and **64 cartridge kinds** (mappers 0-4 and 7, MMC5, MMC2/MMC4, Konami's VRCs, Namco's, Sunsoft's, Bandai's, Taito's, Irem's, Jaleco's, Tengen's and the common discrete boards); battery and EEPROM saves on the card. Not yet: the Famicom's expansion sound, PAL ([docs/nes.md](docs/nes.md)) |
 | **Atari 2600** | The 6507, TIA, RIOT, and the cartridge boards 2K, 4K, F8, F6, F4 (with or without the Superchip), FA, E0, E7, 3F and F0. Not yet: FE, UA, DPC, the Supercharger, PAL, paddles ([docs/a2600.md](docs/a2600.md)) |
-| **SNES** | Under way, for Mozart ML1 first: images from the card through a menu; the processor ([docs/m816.md](docs/m816.md)), the machine's timing, DMA and HDMA, the sound unit with its DSP (our own design, not bit-exact), saves, and part of the picture unit (modes 0-4, sprites, windows, colour maths); untried on a board ([docs/snes.md](docs/snes.md)) |
+| **SNES** | **Untested on hardware.** Under way, for Mozart ML1 first: images from the card through a menu; the processor ([docs/m816.md](docs/m816.md)), the machine's timing, DMA and HDMA, the sound unit with its DSP (our own design, not bit-exact), battery saves on the card, and most of the picture unit (modes 0-4 and 7, sprites, the sub screen, windows, colour maths). Not yet: mosaic, offset-per-tile, modes 5 and 6, high resolution, interlace, cartridge chips ([docs/snes.md](docs/snes.md)) |
 
 Both run on **Lakritz** (SDRAM) and **Mozart with a Sechzig ML2**
 (DDR3), with a menu that loads images from a microSD card, and USB
@@ -48,6 +48,9 @@ a tour of how an NES game is made
   some games have crashed. Most mappers and all 2600 boards are
   untested on hardware, and the model behind them is only as right as
   the published descriptions it was written from.
+- **The SNES is untested on hardware**: it has run only in simulation,
+  where the gateware matches our model; its bitstreams for Mozart ML1
+  build and meet timing but have not yet been loaded onto a board.
 
 ### Known issues
 
